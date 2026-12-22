@@ -15,8 +15,9 @@ Lector de PDF nativo, rápido y ligero para Windows, inspirado en la simplicidad
 
 ## Descarga (Windows x64)
 
-1. Ve a la sección [**Releases**](https://github.com/Elnigro1553/niropdf/releases) y descarga `NiroPdf-win-x64.zip`.
-2. Descomprime la carpeta y ejecuta **`NiroPdf.exe`**.
+Ve a la sección [**Releases**](https://github.com/Elnigro1553/niropdf/releases) y elige el formato que prefieras:
+- **Instalador (`NiroPdf-Setup-1.0.1.exe`)**: instala NiroPDF en Windows con acceso directo en Menú Inicio/Escritorio, opción de *"Abrir con..."* para `.pdf` y desinstalador oficial.
+- **Versión portátil (`NiroPdf-win-x64.zip`)**: descomprime y ejecuta **`NiroPdf.exe`** sin instalar nada.
 
 > **Requisito**: [.NET 10 Desktop Runtime (x64)](https://dotnet.microsoft.com/download/dotnet/10.0) instalado en Windows.
 >
