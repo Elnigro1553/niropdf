@@ -5,11 +5,24 @@
     <TargetFramework>net10.0-windows</TargetFramework>
     <AssemblyName>NiroPdf</AssemblyName>
     <Product>NiroPDF</Product>
-    <Version>1.0.0</Version>
+    <Title>NiroPDF</Title>
+    <Description>Lector de PDF nativo, rápido y ligero para Windows (WPF + PDFium)</Description>
+    <Authors>Elnigro1553</Authors>
+    <Company>NiroPDF</Company>
+    <Copyright>Copyright © 2026 Elnigro1553</Copyright>
+    <Version>1.0.1</Version>
+    <AssemblyVersion>1.0.1.0</AssemblyVersion>
+    <FileVersion>1.0.1.0</FileVersion>
+    <RepositoryUrl>https://github.com/Elnigro1553/niropdf</RepositoryUrl>
+    <ApplicationIcon>perrito.ico</ApplicationIcon>
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
     <UseWPF>true</UseWPF>
   </PropertyGroup>
+
+  <ItemGroup>
+    <Resource Include="perrito.ico" />
+  </ItemGroup>
 
   <ItemGroup>
     <PackageReference Include="bblanchon.PDFium.Win32" Version="162.0.8230" />

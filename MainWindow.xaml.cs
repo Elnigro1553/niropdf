@@ -206,9 +206,9 @@ public partial class MainWindow : Window
         SaveCurrentReadingState();
     }
 
-    private void SwitchToTab(DocumentTabState? tab, bool isNewTab = false)
+    private void SwitchToTab(DocumentTabState? tab, bool isNewTab = false, bool force = false)
     {
-        if (ReferenceEquals(_activeTab, tab) && !isNewTab)
+        if (!force && ReferenceEquals(_activeTab, tab) && !isNewTab)
             return;
 
         SaveActiveTabRuntimeState();
@@ -329,7 +329,7 @@ public partial class MainWindow : Window
                 : null;
 
             tab.Dispose();
-            SwitchToTab(nextTab);
+            SwitchToTab(nextTab, force: true);
         }
         else
         {

@@ -19,6 +19,10 @@ Lector de PDF nativo, rápido y ligero para Windows, inspirado en la simplicidad
 2. Descomprime la carpeta y ejecuta **`NiroPdf.exe`**.
 
 > **Requisito**: [.NET 10 Desktop Runtime (x64)](https://dotnet.microsoft.com/download/dotnet/10.0) instalado en Windows.
+>
+> **Nota sobre Windows SmartScreen / Smart App Control**: Al ser un proyecto de código abierto sin certificado comercial de firma de código, Windows puede mostrar una advertencia de *editor desconocido* al descargarlo desde Internet.
+> - En **SmartScreen**: haz clic derecho en `NiroPdf-win-x64.zip` → *Propiedades* → marcar **Desbloquear** antes de descomprimir (o pulsa *Más información → Ejecutar de todas formas*).
+> - Si tienes **Smart App Control** activado en modo estricto en Windows 11, puedes compilarlo localmente en un paso (ver sección siguiente) para ejecutarlo sin restricciones.
 
 ## Atajos de teclado
 
