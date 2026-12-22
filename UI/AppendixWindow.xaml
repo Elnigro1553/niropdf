@@ -3,11 +3,11 @@
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         Title="Apéndice"
         Icon="pack://application:,,,/perrito.ico"
-        Width="560"
-        Height="680"
-        MinWidth="380"
-        MinHeight="340"
-        WindowStartupLocation="CenterOwner"
+        Width="540"
+        Height="620"
+        MinWidth="360"
+        MinHeight="320"
+        WindowStartupLocation="Manual"
         Background="{DynamicResource ViewportBgBrush}"
         PreviewKeyDown="Window_PreviewKeyDown">
 
@@ -149,13 +149,6 @@
                     Background="{DynamicResource CardBgBrush}"
                     BorderBrush="{DynamicResource PageBorderBrush}"
                     BorderThickness="1">
-                <Border.Effect>
-                    <DropShadowEffect Color="#000000"
-                                      Opacity="0.14"
-                                      BlurRadius="10"
-                                      ShadowDepth="2"
-                                      Direction="270"/>
-                </Border.Effect>
                 <Image x:Name="PageImage"
                        Stretch="None"
                        SnapsToDevicePixels="True"

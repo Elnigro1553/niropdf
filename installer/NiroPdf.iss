@@ -1,6 +1,6 @@
 ; Instalador oficial de NiroPDF para Windows (x64)
 #define MyAppName "NiroPDF"
-#define MyAppVersion "1.0.2"
+#define MyAppVersion "1.0.3"
 #define MyAppPublisher "Elnigro1553"
 #define MyAppURL "https://github.com/Elnigro1553/niropdf"
 #define MyAppExeName "NiroPdf.exe"

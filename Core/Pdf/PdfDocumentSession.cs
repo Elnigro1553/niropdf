@@ -709,7 +709,7 @@ public sealed class PdfDocumentSession : IDisposable
         return pixelWidth > 0 && pixelHeight > 0;
     }
 
-    private BitmapSource RenderBitmapInternal(
+    private unsafe BitmapSource RenderBitmapInternal(
         int pageIndex,
         int pixelWidth,
         int pixelHeight,
@@ -719,69 +719,77 @@ public sealed class PdfDocumentSession : IDisposable
         ReadingTheme theme = ReadingTheme.Light)
     {
         int stride = pixelWidth * 4;
-        byte[] pixels = new byte[stride * pixelHeight];
+        int byteLength = stride * pixelHeight;
 
-        lock (PdfEngine.SyncRoot)
+        // Reservamos memoria nativa directa (0 bytes en el Large Object Heap de .NET, liberada al instante)
+        IntPtr nativeBuffer = Marshal.AllocHGlobal(byteLength);
+
+        try
         {
-            ThrowIfDisposed();
-
-            IntPtr page = PdfiumNative.FPDF_LoadPage(_documentHandle, pageIndex);
-            if (page == IntPtr.Zero)
-                throw new InvalidOperationException($"No se pudo cargar la página {pageIndex + 1}.");
-
-            GCHandle pinnedBuffer = GCHandle.Alloc(pixels, GCHandleType.Pinned);
-            IntPtr fpdfBitmap = IntPtr.Zero;
-
-            try
+            lock (PdfEngine.SyncRoot)
             {
-                fpdfBitmap = PdfiumNative.FPDFBitmap_CreateEx(
-                    pixelWidth,
-                    pixelHeight,
-                    PdfiumNative.BitmapFormatBgra,
-                    pinnedBuffer.AddrOfPinnedObject(),
-                    stride);
+                ThrowIfDisposed();
 
-                if (fpdfBitmap == IntPtr.Zero)
-                    throw new InvalidOperationException("No se pudo crear el buffer de renderizado.");
+                IntPtr page = PdfiumNative.FPDF_LoadPage(_documentHandle, pageIndex);
+                if (page == IntPtr.Zero)
+                    throw new InvalidOperationException($"No se pudo cargar la página {pageIndex + 1}.");
 
-                PdfiumNative.FPDFBitmap_FillRect(fpdfBitmap, 0, 0, pixelWidth, pixelHeight, 0xFFFFFFFF);
-                PdfiumNative.FPDF_RenderPageBitmap(fpdfBitmap, page, 0, 0, pixelWidth, pixelHeight, rotation, flags);
+                IntPtr fpdfBitmap = IntPtr.Zero;
+                try
+                {
+                    fpdfBitmap = PdfiumNative.FPDFBitmap_CreateEx(
+                        pixelWidth,
+                        pixelHeight,
+                        PdfiumNative.BitmapFormatBgra,
+                        nativeBuffer,
+                        stride);
+
+                    if (fpdfBitmap == IntPtr.Zero)
+                        throw new InvalidOperationException("No se pudo crear el buffer de renderizado.");
+
+                    PdfiumNative.FPDFBitmap_FillRect(fpdfBitmap, 0, 0, pixelWidth, pixelHeight, 0xFFFFFFFF);
+                    PdfiumNative.FPDF_RenderPageBitmap(fpdfBitmap, page, 0, 0, pixelWidth, pixelHeight, rotation, flags);
+                }
+                finally
+                {
+                    if (fpdfBitmap != IntPtr.Zero)
+                        PdfiumNative.FPDFBitmap_Destroy(fpdfBitmap);
+
+                    PdfiumNative.FPDF_ClosePage(page);
+                }
             }
-            finally
+
+            if (theme != ReadingTheme.Light)
             {
-                if (fpdfBitmap != IntPtr.Zero)
-                    PdfiumNative.FPDFBitmap_Destroy(fpdfBitmap);
-
-                pinnedBuffer.Free();
-                PdfiumNative.FPDF_ClosePage(page);
+                ApplyPageColorFilter((byte*)nativeBuffer, byteLength, theme);
             }
+
+            var bitmapSource = BitmapSource.Create(
+                pixelWidth,
+                pixelHeight,
+                dpi,
+                dpi,
+                PixelFormats.Bgra32,
+                null,
+                nativeBuffer,
+                byteLength,
+                stride);
+
+            bitmapSource.Freeze();
+            return bitmapSource;
         }
-
-        if (theme != ReadingTheme.Light)
+        finally
         {
-            ApplyPageColorFilter(pixels, theme);
+            Marshal.FreeHGlobal(nativeBuffer);
         }
-
-        var bitmapSource = BitmapSource.Create(
-            pixelWidth,
-            pixelHeight,
-            dpi,
-            dpi,
-            PixelFormats.Bgra32,
-            null,
-            pixels,
-            stride);
-
-        bitmapSource.Freeze();
-        return bitmapSource;
     }
 
-    private static void ApplyPageColorFilter(byte[] bgraPixels, ReadingTheme theme)
+    private static unsafe void ApplyPageColorFilter(byte* bgraPixels, int byteLength, ReadingTheme theme)
     {
         if (theme == ReadingTheme.Sepia)
         {
             // Papel cálido tipo libro (BGRA32)
-            for (int i = 0; i < bgraPixels.Length; i += 4)
+            for (int i = 0; i < byteLength; i += 4)
             {
                 bgraPixels[i] = (byte)((bgraPixels[i] * 210) >> 8);         // B
                 bgraPixels[i + 1] = (byte)((bgraPixels[i + 1] * 238) >> 8); // G
@@ -791,7 +799,7 @@ public sealed class PdfDocumentSession : IDisposable
         else if (theme == ReadingTheme.Dark)
         {
             // Inversión nocturna suave: blanco -> gris oscuro (#202228), negro -> gris claro (#E4E7EE)
-            for (int i = 0; i < bgraPixels.Length; i += 4)
+            for (int i = 0; i < byteLength; i += 4)
             {
                 bgraPixels[i] = (byte)(36 + (((255 - bgraPixels[i]) * 202) >> 8));         // B
                 bgraPixels[i + 1] = (byte)(31 + (((255 - bgraPixels[i + 1]) * 200) >> 8)); // G

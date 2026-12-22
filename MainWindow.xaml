@@ -4,16 +4,20 @@
         xmlns:pdf="clr-namespace:LectorPdf.Core.Pdf"
         Title="NiroPDF"
         Icon="pack://application:,,,/perrito.ico"
-        Width="1120"
-        Height="780"
-        MinWidth="720"
-        MinHeight="480"
-        WindowStartupLocation="CenterScreen"
+        Width="1024"
+        Height="680"
+        MinWidth="640"
+        MinHeight="420"
+        WindowStartupLocation="Manual"
         Background="{DynamicResource ViewportBgBrush}"
         AllowDrop="True"
         PreviewDragOver="Window_PreviewDragOver"
         Drop="Window_Drop"
         PreviewKeyDown="Window_PreviewKeyDown">
+
+    <Window.Resources>
+        <BooleanToVisibilityConverter x:Key="BoolToVis"/>
+    </Window.Resources>
 
     <DockPanel LastChildFill="True">
         <!-- Barra de pestañas estilo SumatraPDF -->
@@ -35,22 +39,23 @@
                     <TextBlock Text="🏠 Inicio" FontSize="12" FontWeight="SemiBold"/>
                 </Button>
 
-                <Button x:Name="AddTabButton"
-                        DockPanel.Dock="Right"
-                        Style="{StaticResource ToolbarButtonStyle}"
-                        Click="OpenButton_Click"
-                        MinHeight="26"
-                        Padding="8,2"
-                        Margin="4,0,0,3"
-                        ToolTip="Abrir otro PDF en una nueva pestaña (Ctrl+O)">
-                    <TextBlock Text="+" FontSize="14" FontWeight="SemiBold"/>
-                </Button>
-
                 <ScrollViewer HorizontalScrollBarVisibility="Auto"
                               VerticalScrollBarVisibility="Disabled">
-                    <StackPanel x:Name="TabsContainer"
-                                Orientation="Horizontal"
-                                VerticalAlignment="Bottom"/>
+                    <StackPanel Orientation="Horizontal" VerticalAlignment="Bottom">
+                        <StackPanel x:Name="TabsContainer"
+                                    Orientation="Horizontal"
+                                    VerticalAlignment="Bottom"/>
+                        <Button x:Name="AddTabButton"
+                                Style="{StaticResource ToolbarButtonStyle}"
+                                Click="OpenButton_Click"
+                                MinHeight="26"
+                                Padding="8,2"
+                                Margin="2,0,0,3"
+                                VerticalAlignment="Center"
+                                ToolTip="Abrir otro PDF en una nueva pestaña (Ctrl+O)">
+                            <TextBlock Text="+" FontSize="14" FontWeight="SemiBold"/>
+                        </Button>
+                    </StackPanel>
                 </ScrollViewer>
             </DockPanel>
         </Border>
@@ -386,6 +391,7 @@
                                  HorizontalContentAlignment="Center"
                                  ScrollViewer.HorizontalScrollBarVisibility="Disabled"
                                  ScrollViewer.CanContentScroll="True"
+                                 ScrollViewer.ScrollChanged="ThumbnailsList_ScrollChanged"
                                  VirtualizingPanel.IsVirtualizing="True"
                                  VirtualizingPanel.VirtualizationMode="Recycling"
                                  SelectionChanged="ThumbnailsList_SelectionChanged">
@@ -453,11 +459,15 @@
                                             Visibility="Collapsed"
                                             Click="ContinueReadingButton_Click"
                                             Style="{StaticResource ToolbarActiveButtonStyle}"
-                                            Padding="14,7"
+                                            Padding="12,7"
                                             Margin="0,0,8,0"
-                                            FontSize="13"
+                                            FontSize="12.5"
                                             FontWeight="SemiBold"
-                                            Content="Continuar lectura"/>
+                                            MaxWidth="260">
+                                        <TextBlock x:Name="ContinueReadingButtonText"
+                                                   Text="Continuar lectura"
+                                                   TextTrimming="CharacterEllipsis"/>
+                                    </Button>
                                     <Button Content="Abrir PDF..."
                                             Click="OpenButton_Click"
                                             Padding="16,7"
@@ -475,6 +485,24 @@
                                                FontSize="13"
                                                Foreground="{DynamicResource TextSecondaryBrush}"
                                                Margin="0,4,0,0"/>
+                                    <StackPanel Orientation="Horizontal" Margin="0,8,0,0" VerticalAlignment="Center">
+                                        <TextBlock x:Name="AppVersionText"
+                                                   Text="v1.0.2"
+                                                   FontSize="11.5"
+                                                   Foreground="{DynamicResource TextSecondaryBrush}"
+                                                   VerticalAlignment="Center"
+                                                   Margin="0,0,8,0"/>
+                                        <Button x:Name="CheckUpdatesButton"
+                                                Style="{StaticResource ToolbarButtonStyle}"
+                                                Click="CheckUpdatesButton_Click"
+                                                MinHeight="22"
+                                                Padding="8,1"
+                                                FontSize="11.5"
+                                                Foreground="{DynamicResource TextSecondaryBrush}"
+                                                ToolTip="Comprobar si existe una nueva versión en GitHub">
+                                            <TextBlock x:Name="CheckUpdatesButtonText" Text="↻ Buscar actualizaciones"/>
+                                        </Button>
+                                    </StackPanel>
                                 </StackPanel>
                             </DockPanel>
                         </Border>
@@ -534,8 +562,8 @@
                                                                 Margin="0,0,4,0"
                                                                 FontSize="12"
                                                                 FontWeight="SemiBold"
-                                                                ToolTip="Abrir PDF y activar cronómetro">
-                                                            <TextBlock Text="▶ Iniciar"/>
+                                                                ToolTip="Iniciar, pausar o reanudar esta sesión">
+                                                            <TextBlock Text="{Binding ActionButtonText}"/>
                                                         </Button>
                                                         <Button Style="{StaticResource ToolbarButtonStyle}"
                                                                 Click="EditSessionButton_Click"
@@ -566,6 +594,18 @@
                                                                        Foreground="{DynamicResource TextSecondaryBrush}"
                                                                        VerticalAlignment="Center"
                                                                        Margin="8,0,0,0"/>
+                                                            <Border DockPanel.Dock="Right"
+                                                                    Visibility="{Binding HasStatusBadge, Converter={StaticResource BoolToVis}}"
+                                                                    Background="{DynamicResource ButtonActiveBgBrush}"
+                                                                    CornerRadius="4"
+                                                                    Padding="6,1"
+                                                                    Margin="8,0,0,0"
+                                                                    VerticalAlignment="Center">
+                                                                <TextBlock Text="{Binding StatusBadgeText}"
+                                                                           FontSize="10.5"
+                                                                           FontWeight="SemiBold"
+                                                                           Foreground="{DynamicResource ButtonActiveFgBrush}"/>
+                                                            </Border>
                                                             <TextBlock Text="{Binding Name}"
                                                                        FontSize="13.5"
                                                                        FontWeight="SemiBold"
@@ -731,13 +771,6 @@
                             Background="{DynamicResource CardBgBrush}"
                             BorderBrush="{DynamicResource PageBorderBrush}"
                             BorderThickness="1">
-                        <Border.Effect>
-                            <DropShadowEffect Color="#000000"
-                                              Opacity="0.14"
-                                              BlurRadius="14"
-                                              ShadowDepth="3"
-                                              Direction="270"/>
-                        </Border.Effect>
                         <Grid x:Name="PageSurfaceGrid"
                               Background="Transparent"
                               MouseLeftButtonDown="PageSurfaceGrid_MouseLeftButtonDown"

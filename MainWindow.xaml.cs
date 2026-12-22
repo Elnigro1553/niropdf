@@ -1,5 +1,6 @@
 ﻿using System.Diagnostics;
 using System.IO;
+using System.Runtime;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
@@ -21,6 +22,7 @@ public partial class MainWindow : Window
     private const double ZoomStepFactor = 1.15;
     private const double PageMarginDip = 52.0;
     private const double DefaultSidebarWidth = 240.0;
+    private const int MaxCachedThumbnails = 32;
 
     private readonly List<DocumentTabState> _tabs = [];
     private DocumentTabState? _activeTab;
@@ -74,6 +76,13 @@ public partial class MainWindow : Window
     {
         InitializeComponent();
 
+        // Ajustar tamaño y posición iniciales al área útil del monitor (evita cortar botones en 1600x900 / 1366x768 con HiDPI)
+        Rect workArea = SystemParameters.WorkArea;
+        Width = Math.Min(1080, Math.Max(MinWidth, workArea.Width * 0.88));
+        Height = Math.Min(720, Math.Max(MinHeight, workArea.Height * 0.88));
+        Left = workArea.Left + Math.Max(0, (workArea.Width - Width) / 2.0);
+        Top = workArea.Top + Math.Max(0, (workArea.Height - Height) / 2.0);
+
         _resizeDebounceTimer = new DispatcherTimer
         {
             Interval = TimeSpan.FromMilliseconds(80)
@@ -115,6 +124,7 @@ public partial class MainWindow : Window
         };
         _sessionTimer.Tick += SessionTimer_Tick;
 
+        AppVersionText.Text = $"v{UpdateChecker.GetCurrentVersion().ToString(3)}";
         ThemeButtonText.Text = ThemeManager.GetThemeButtonLabel(ThemeManager.CurrentTheme);
         RefreshRecentFiles();
         RefreshSessionsUI();
@@ -211,10 +221,18 @@ public partial class MainWindow : Window
         if (!force && ReferenceEquals(_activeTab, tab) && !isNewTab)
             return;
 
+        DocumentTabState? previousTab = _activeTab;
         SaveActiveTabRuntimeState();
         ClearTextSelection();
         CloseSearchBar();
         CloseAppendixWindow();
+
+        // Hibernar la pestaña saliente (libera el handle nativo de PDFium y el caché de miniaturas)
+        if (previousTab is not null && !ReferenceEquals(previousTab, tab))
+        {
+            previousTab.Hibernate();
+            TrimManagedMemory();
+        }
 
         _activeTab = tab;
 
@@ -247,7 +265,23 @@ public partial class MainWindow : Window
             return;
         }
 
-        _session = tab.Session;
+        // Reabrir el documento en PDFium si la pestaña estaba hibernada
+        try
+        {
+            _session = tab.EnsureOpen();
+        }
+        catch (Exception ex)
+        {
+            MessageBox.Show(
+                this,
+                $"No se pudo reabrir el archivo:\n{ex.Message}",
+                "Error al reactivar pestaña",
+                MessageBoxButton.OK,
+                MessageBoxImage.Warning);
+            CloseTab(tab);
+            return;
+        }
+
         _currentPageIndex = tab.CurrentPageIndex;
         _zoom = tab.Zoom;
         _zoomMode = tab.ZoomMode;
@@ -278,9 +312,9 @@ public partial class MainWindow : Window
                 SetSidebarVisibility(true);
         }
 
-        if (_isSidebarVisible && SidebarTabs.SelectedIndex == 1 && !tab.ThumbnailsStarted)
+        if (_isSidebarVisible && SidebarTabs.SelectedIndex == 1)
         {
-            StartThumbnailGenerationForTab(tab);
+            RequestThumbnailsAroundPage(tab, _currentPageIndex);
         }
 
         UpdateControlsState();
@@ -334,8 +368,15 @@ public partial class MainWindow : Window
         else
         {
             tab.Dispose();
+            TrimManagedMemory();
             RebuildTabStrip();
         }
+    }
+
+    private static void TrimManagedMemory()
+    {
+        GCSettings.LargeObjectHeapCompactionMode = GCLargeObjectHeapCompactionMode.CompactOnce;
+        GC.Collect(2, GCCollectionMode.Aggressive, blocking: true, compacting: true);
     }
 
     private void CycleTab(int delta)
@@ -470,6 +511,7 @@ public partial class MainWindow : Window
         {
             _lastRecentFilePath = recent[0].FilePath;
             ContinueReadingButton.Visibility = Visibility.Visible;
+            ContinueReadingButtonText.Text = $"Continuar: {recent[0].FileName}";
             ContinueReadingButton.ToolTip = $"Retomar {recent[0].FileName} ({recent[0].ProgressLabel})";
         }
         else
@@ -481,8 +523,18 @@ public partial class MainWindow : Window
 
     // --- Sesiones de lectura programadas y cronómetro optimizado ---
 
+    private void SyncSessionRuntimeStates()
+    {
+        foreach (ReadingSessionPlan plan in _readingSessions)
+        {
+            bool isActive = ReferenceEquals(plan, _activeReadingSession);
+            plan.SetRuntimeState(isActive, isActive && _isSessionTimerRunning);
+        }
+    }
+
     private void RefreshSessionsUI()
     {
+        SyncSessionRuntimeStates();
         SessionsList.ItemsSource = null;
         SessionsList.ItemsSource = _readingSessions;
         NoSessionsText.Visibility = _readingSessions.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
@@ -491,6 +543,8 @@ public partial class MainWindow : Window
 
     private void UpdateActiveSessionTimerUI()
     {
+        SyncSessionRuntimeStates();
+
         if (_activeReadingSession is null)
         {
             ActiveSessionTimerBox.Visibility = Visibility.Collapsed;
@@ -583,8 +637,17 @@ public partial class MainWindow : Window
         if (sender is FrameworkElement el && el.Tag is string id)
         {
             ReadingSessionPlan? plan = _readingSessions.FirstOrDefault(s => s.Id == id);
-            if (plan is not null)
-                ActivateReadingSession(plan, openLinkedFile: true);
+            if (plan is null)
+                return;
+
+            // Si ya es la sesión activa, el mismo botón permite pausar o reanudar al instante
+            if (ReferenceEquals(_activeReadingSession, plan))
+            {
+                PauseResumeTimerButton_Click(sender, e);
+                return;
+            }
+
+            ActivateReadingSession(plan, openLinkedFile: true);
         }
     }
 
@@ -711,6 +774,59 @@ public partial class MainWindow : Window
         }
     }
 
+    private async void CheckUpdatesButton_Click(object sender, RoutedEventArgs e)
+    {
+        CheckUpdatesButton.IsEnabled = false;
+        CheckUpdatesButtonText.Text = "Comprobando...";
+
+        try
+        {
+            UpdateCheckResult result = await UpdateChecker.CheckLatestAsync();
+
+            if (result.IsUpdateAvailable)
+            {
+                MessageBoxResult answer = MessageBox.Show(
+                    this,
+                    $"¡Hay una nueva versión disponible de NiroPDF!\n\n" +
+                    $"Versión instalada: v{result.CurrentVersion}\n" +
+                    $"Última versión: v{result.LatestVersion}\n\n" +
+                    $"¿Quieres abrir la página de descarga en GitHub?",
+                    "Actualización disponible",
+                    MessageBoxButton.YesNo,
+                    MessageBoxImage.Information);
+
+                if (answer == MessageBoxResult.Yes)
+                {
+                    string targetUrl = result.ReleaseUrl;
+                    Process.Start(new ProcessStartInfo(targetUrl) { UseShellExecute = true });
+                }
+            }
+            else
+            {
+                MessageBox.Show(
+                    this,
+                    $"Ya tienes la última versión de NiroPDF (v{result.CurrentVersion}).",
+                    "Sin actualizaciones pendientes",
+                    MessageBoxButton.OK,
+                    MessageBoxImage.Information);
+            }
+        }
+        catch (Exception ex)
+        {
+            MessageBox.Show(
+                this,
+                $"No se pudo comprobar si hay actualizaciones.\nVerifica tu conexión a Internet.\n\nDetalle: {ex.Message}",
+                "Error al buscar actualizaciones",
+                MessageBoxButton.OK,
+                MessageBoxImage.Warning);
+        }
+        finally
+        {
+            CheckUpdatesButtonText.Text = "↻ Buscar actualizaciones";
+            CheckUpdatesButton.IsEnabled = true;
+        }
+    }
+
     // --- Panel lateral: Índice y Miniaturas ---
 
     private void SetSidebarVisibility(bool visible)
@@ -734,9 +850,9 @@ public partial class MainWindow : Window
             SidebarColumn.Width = new GridLength(_lastSidebarWidth, GridUnitType.Pixel);
             SplitterColumn.Width = new GridLength(4, GridUnitType.Pixel);
 
-            if (_activeTab is not null && SidebarTabs.SelectedIndex == 1 && !_activeTab.ThumbnailsStarted)
+            if (_activeTab is not null && SidebarTabs.SelectedIndex == 1)
             {
-                StartThumbnailGenerationForTab(_activeTab);
+                RequestThumbnailsAroundPage(_activeTab, _currentPageIndex);
             }
         }
         else
@@ -746,19 +862,63 @@ public partial class MainWindow : Window
             SidebarColumn.MinWidth = 0;
             SidebarColumn.Width = new GridLength(0, GridUnitType.Pixel);
             SplitterColumn.Width = new GridLength(0, GridUnitType.Pixel);
+
+            // Liberar miniaturas en caché cuando se oculta el panel lateral
+            _activeTab?.ClearThumbnails();
         }
 
         UpdateControlsState();
     }
 
-    private void StartThumbnailGenerationForTab(DocumentTabState tab)
+    private void RequestThumbnailsAroundPage(DocumentTabState tab, int centerPage)
     {
-        if (tab.ThumbnailsStarted || tab.ThumbnailItems.Count == 0)
+        RequestThumbnailsRange(tab, centerPage - 4, centerPage + 8);
+    }
+
+    /// <summary>
+    /// Carga miniaturas bajo demanda solo para el rango visible (+ margen) y mantiene un caché acotado (LRU).
+    /// </summary>
+    private void RequestThumbnailsRange(DocumentTabState tab, int startPage, int endPage)
+    {
+        if (tab.Session is null || tab.ThumbnailItems.Count == 0)
             return;
 
-        tab.ThumbnailsStarted = true;
-        tab.CancelThumbnails();
+        int maxPage = tab.ThumbnailItems.Count - 1;
+        int clampedStart = Math.Clamp(startPage, 0, maxPage);
+        int clampedEnd = Math.Clamp(endPage, clampedStart, maxPage);
+        int center = (clampedStart + clampedEnd) / 2;
 
+        // Liberar miniaturas lejanas si superamos el límite del caché acotado
+        if (tab.LoadedThumbnailPages.Count > MaxCachedThumbnails)
+        {
+            List<int> toEvict = tab.LoadedThumbnailPages
+                .Where(p => p < clampedStart - 4 || p > clampedEnd + 4)
+                .OrderByDescending(p => Math.Abs(p - center))
+                .Take(tab.LoadedThumbnailPages.Count - MaxCachedThumbnails)
+                .ToList();
+
+            foreach (int pageIdx in toEvict)
+            {
+                if (pageIdx >= 0 && pageIdx < tab.ThumbnailItems.Count)
+                    tab.ThumbnailItems[pageIdx].Image = null;
+                tab.LoadedThumbnailPages.Remove(pageIdx);
+            }
+        }
+
+        // Recopilar solo las páginas faltantes ordenadas por cercanía al centro visible
+        List<int> missingPages = [];
+        for (int i = clampedStart; i <= clampedEnd; i++)
+        {
+            if (tab.ThumbnailItems[i].Image is null)
+                missingPages.Add(i);
+        }
+
+        if (missingPages.Count == 0)
+            return;
+
+        missingPages.Sort((a, b) => Math.Abs(a - center).CompareTo(Math.Abs(b - center)));
+
+        tab.CancelThumbnails();
         var cts = new CancellationTokenSource();
         tab.ThumbnailCts = cts;
 
@@ -768,23 +928,26 @@ public partial class MainWindow : Window
 
         _ = Task.Run(() =>
         {
-            for (int i = 0; i < itemsRef.Count; i++)
+            foreach (int pageIdx in missingPages)
             {
                 if (token.IsCancellationRequested)
                     return;
 
                 try
                 {
-                    BitmapSource thumb = sessionRef.RenderThumbnail(i);
-                    ThumbnailItem targetItem = itemsRef[i];
+                    BitmapSource thumb = sessionRef.RenderThumbnail(pageIdx);
+                    ThumbnailItem targetItem = itemsRef[pageIdx];
 
                     if (token.IsCancellationRequested)
                         return;
 
                     Dispatcher.InvokeAsync(() =>
                     {
-                        if (!token.IsCancellationRequested)
+                        if (!token.IsCancellationRequested && ReferenceEquals(_activeTab, tab))
+                        {
                             targetItem.Image = thumb;
+                            tab.LoadedThumbnailPages.Add(pageIdx);
+                        }
                     }, DispatcherPriority.Background);
                 }
                 catch (ObjectDisposedException)
@@ -793,10 +956,20 @@ public partial class MainWindow : Window
                 }
                 catch
                 {
-                    // Ignorar fallo puntual de miniatura para continuar con el resto
+                    // Ignorar fallo puntual de miniatura
                 }
             }
         }, token);
+    }
+
+    private void ThumbnailsList_ScrollChanged(object sender, ScrollChangedEventArgs e)
+    {
+        if (!_isSidebarVisible || _activeTab is null || SidebarTabs.SelectedIndex != 1)
+            return;
+
+        int firstVisible = Math.Max(0, (int)Math.Floor(e.VerticalOffset));
+        int visibleCount = Math.Max(4, (int)Math.Ceiling(e.ViewportHeight));
+        RequestThumbnailsRange(_activeTab, firstVisible - 3, firstVisible + visibleCount + 5);
     }
 
     private void SyncThumbnailSelection()
@@ -809,6 +982,8 @@ public partial class MainWindow : Window
         if (_isSidebarVisible && SidebarTabs.SelectedIndex == 1)
         {
             ThumbnailsList.ScrollIntoView(_thumbnailItems[_currentPageIndex]);
+            if (_activeTab is not null)
+                RequestThumbnailsAroundPage(_activeTab, _currentPageIndex);
         }
         _isSyncingThumbnailSelection = false;
     }
@@ -1071,10 +1246,13 @@ public partial class MainWindow : Window
 
         if (_isSidebarVisible && _activeTab is not null && SidebarTabs.SelectedIndex == 1)
         {
-            if (!_activeTab.ThumbnailsStarted)
-                StartThumbnailGenerationForTab(_activeTab);
-
+            RequestThumbnailsAroundPage(_activeTab, _currentPageIndex);
             SyncThumbnailSelection();
+        }
+        else if (_activeTab is not null && SidebarTabs.SelectedIndex == 0)
+        {
+            // Al cambiar a la pestaña de Índice, liberamos las miniaturas para mantener RAM mínima
+            _activeTab.ClearThumbnails();
         }
     }
 

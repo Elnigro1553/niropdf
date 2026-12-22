@@ -31,6 +31,12 @@ public partial class AppendixWindow : Window
     {
         InitializeComponent();
 
+        Rect workArea = SystemParameters.WorkArea;
+        Width = Math.Min(540, Math.Max(MinWidth, workArea.Width * 0.45));
+        Height = Math.Min(640, Math.Max(MinHeight, workArea.Height * 0.82));
+        Left = workArea.Left + Math.Max(0, (workArea.Width - Width) / 2.0);
+        Top = workArea.Top + Math.Max(0, (workArea.Height - Height) / 2.0);
+
         _session = session;
         TotalPagesText.Text = $"/ {_session.PageCount}";
 
