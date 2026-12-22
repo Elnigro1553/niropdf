@@ -1,0 +1,9 @@
+# .NET / Visual Studio
+bin/
+obj/
+publish/
+*.user
+*.suo
+*.vs/
+.vs/
+*.zip
