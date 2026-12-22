@@ -1,6 +1,6 @@
 ; Instalador oficial de NiroPDF para Windows (x64)
 #define MyAppName "NiroPDF"
-#define MyAppVersion "1.0.1"
+#define MyAppVersion "1.0.2"
 #define MyAppPublisher "Elnigro1553"
 #define MyAppURL "https://github.com/Elnigro1553/niropdf"
 #define MyAppExeName "NiroPdf.exe"
@@ -49,7 +49,7 @@ Name: "{autodesktop}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; Tasks: de
 [Registry]
 ; Registrar NiroPDF como aplicación compatible con .pdf (para "Abrir con..." y Apps predeterminadas)
 Root: HKA; Subkey: "Software\Classes\NiroPDF.Document"; ValueType: string; ValueName: ""; ValueData: "Documento PDF (NiroPDF)"; Flags: uninsdeletekey; Tasks: associatepdf
-Root: HKA; Subkey: "Software\Classes\NiroPDF.Document\DefaultIcon"; ValueType: string; ValueName: ""; ValueData: """{app}\{#MyAppExeName}"",0"; Tasks: associatepdf
+Root: HKA; Subkey: "Software\Classes\NiroPDF.Document\DefaultIcon"; ValueType: string; ValueName: ""; ValueData: """{app}\perrolibro.ico"""; Tasks: associatepdf
 Root: HKA; Subkey: "Software\Classes\NiroPDF.Document\shell\open\command"; ValueType: string; ValueName: ""; ValueData: """{app}\{#MyAppExeName}"" ""%1"""; Tasks: associatepdf
 Root: HKA; Subkey: "Software\Classes\.pdf\OpenWithProgids"; ValueType: string; ValueName: "NiroPDF.Document"; ValueData: ""; Flags: uninsdeletevalue; Tasks: associatepdf
 

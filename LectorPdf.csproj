@@ -10,9 +10,9 @@
     <Authors>Elnigro1553</Authors>
     <Company>NiroPDF</Company>
     <Copyright>Copyright © 2026 Elnigro1553</Copyright>
-    <Version>1.0.1</Version>
-    <AssemblyVersion>1.0.1.0</AssemblyVersion>
-    <FileVersion>1.0.1.0</FileVersion>
+    <Version>1.0.2</Version>
+    <AssemblyVersion>1.0.2.0</AssemblyVersion>
+    <FileVersion>1.0.2.0</FileVersion>
     <RepositoryUrl>https://github.com/Elnigro1553/niropdf</RepositoryUrl>
     <ApplicationIcon>perrito.ico</ApplicationIcon>
     <Nullable>enable</Nullable>
@@ -22,6 +22,9 @@
 
   <ItemGroup>
     <Resource Include="perrito.ico" />
+    <None Update="perrolibro.ico">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+    </None>
   </ItemGroup>
 
   <ItemGroup>
