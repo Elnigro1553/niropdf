@@ -3081,7 +3081,7 @@ static int run_benchmark(const wchar_t *pdf_path, const wchar_t *query_w, const 
     size_t ws_after = 0, priv_after = 0;
     niro_get_process_memory_kb(&ws_after, &priv_after);
 
-    BENCH_LOG("=== NIROPDF C NATIVE HITO 3 BENCHMARK (In-Process Search + Private Heap + pdf_clear_xref) ===\n");
+    BENCH_LOG("=== NIROPDF v2.0.0 NATIVE C BENCHMARK ===\n");
     BENCH_LOG("Pages:                  %d (p.1: %.0fx%.0f pt | p.2027: %.0fx%.0f pt)\n", page_count, p0w, p0h, p2027_w, p2027_h);
     BENCH_LOG("Open time:              %.2f ms\n", open_ms);
     BENCH_LOG("Outline load:           %.2f ms (%d nodes)\n", ol_ms, ol_nodes);

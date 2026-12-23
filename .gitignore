@@ -6,4 +6,4 @@ build/
 *.pdb
 *.ilk
 *.exp
-bench/*.pdf
+bench/

@@ -196,23 +196,6 @@ typedef struct SearchMatch {
 
 _Static_assert(sizeof(SearchMatch) == 20, "SearchMatch must be exactly 20 bytes");
 
-#define NIRO_IPC_MAGIC 0x5253524Eu /* "NRSR" */
-
-typedef enum SearchPktType {
-    SEARCH_PKT_HEADER   = 1,
-    SEARCH_PKT_MATCHES  = 2,
-    SEARCH_PKT_PROGRESS = 3,
-    SEARCH_PKT_DONE     = 4,
-    SEARCH_PKT_ERROR    = 5
-} SearchPktType;
-
-typedef struct SearchIpcPacketHeader {
-    uint32_t magic;
-    uint32_t type;
-    uint32_t count;      /* number of SearchMatch items following for MATCHES */
-    uint32_t page_done;  /* pages scanned so far */
-} SearchIpcPacketHeader;
-
 static inline uint32_t niro_fold_vowel_accent(uint32_t c) {
     switch (c) {
         case 0x00E1: case 0x00E0: case 0x00E4: case 0x00E2: case 0x00E3: return 'a';
@@ -283,17 +266,6 @@ static inline bool niro_get_process_memory_kb(size_t *ws_kb, size_t *private_kb)
     memset(&pmc, 0, sizeof(pmc));
     pmc.cb = sizeof(pmc);
     if (!GetProcessMemoryInfo(GetCurrentProcess(), (PROCESS_MEMORY_COUNTERS *)&pmc, sizeof(pmc)))
-        return false;
-    if (ws_kb) *ws_kb = (size_t)(pmc.WorkingSetSize / 1024);
-    if (private_kb) *private_kb = (size_t)(pmc.PrivateUsage / 1024);
-    return true;
-}
-
-static inline bool niro_get_process_memory_by_handle_kb(HANDLE proc, size_t *ws_kb, size_t *private_kb) {
-    PROCESS_MEMORY_COUNTERS_EX pmc;
-    memset(&pmc, 0, sizeof(pmc));
-    pmc.cb = sizeof(pmc);
-    if (!GetProcessMemoryInfo(proc, (PROCESS_MEMORY_COUNTERS *)&pmc, sizeof(pmc)))
         return false;
     if (ws_kb) *ws_kb = (size_t)(pmc.WorkingSetSize / 1024);
     if (private_kb) *private_kb = (size_t)(pmc.PrivateUsage / 1024);
