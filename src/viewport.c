@@ -1,5 +1,22 @@
 #include "viewport.h"
 
+static void viewport_recompute_offsets(ViewportLayout *vp) {
+    if (!vp->pages || vp->page_count <= 0)
+        return;
+    bool swap = (vp->rotation_steps == 1 || vp->rotation_steps == 3);
+    float y = vp->gap_pts;
+    float max_w = 0.0f;
+    for (int32_t i = 0; i < vp->page_count; i++) {
+        float dw = swap ? vp->pages[i].h_pts : vp->pages[i].w_pts;
+        float dh = swap ? vp->pages[i].w_pts : vp->pages[i].h_pts;
+        vp->pages[i].y_top_pts = y;
+        if (dw > max_w) max_w = dw;
+        y += dh + vp->gap_pts;
+    }
+    vp->max_w_pts = max_w;
+    vp->total_h_pts = y;
+}
+
 bool viewport_init(ViewportLayout *vp, int32_t page_count, float default_w_pts, float default_h_pts) {
     memset(vp, 0, sizeof(*vp));
     if (page_count <= 0)
@@ -13,6 +30,7 @@ bool viewport_init(ViewportLayout *vp, int32_t page_count, float default_w_pts, 
         return false;
 
     vp->page_count = page_count;
+    vp->rotation_steps = 0;
     vp->gap_pts = NIRO_PAGE_GAP_PTS;
     vp->max_w_pts = default_w_pts;
 
@@ -32,6 +50,27 @@ void viewport_free(ViewportLayout *vp) {
     memset(vp, 0, sizeof(*vp));
 }
 
+void viewport_set_rotation(ViewportLayout *vp, int32_t rotation_steps) {
+    int32_t norm = ((rotation_steps % 4) + 4) % 4;
+    if (vp->rotation_steps == norm)
+        return;
+    vp->rotation_steps = norm;
+    viewport_recompute_offsets(vp);
+}
+
+void viewport_get_page_display_size(const ViewportLayout *vp, int32_t page_index, float *out_w, float *out_h) {
+    if (!vp->pages || page_index < 0 || page_index >= vp->page_count) {
+        if (out_w) *out_w = 612.0f;
+        if (out_h) *out_h = 792.0f;
+        return;
+    }
+    bool swap = (vp->rotation_steps == 1 || vp->rotation_steps == 3);
+    float w = vp->pages[page_index].w_pts;
+    float h = vp->pages[page_index].h_pts;
+    if (out_w) *out_w = swap ? h : w;
+    if (out_h) *out_h = swap ? w : h;
+}
+
 void viewport_update_page_size(ViewportLayout *vp, int32_t page_index, float w_pts, float h_pts) {
     if (!vp->pages || page_index < 0 || page_index >= vp->page_count)
         return;
@@ -39,17 +78,21 @@ void viewport_update_page_size(ViewportLayout *vp, int32_t page_index, float w_p
         return;
 
     PageMetric *pm = &vp->pages[page_index];
-    float dw = fabsf(pm->w_pts - w_pts);
-    float dh = fabsf(pm->h_pts - h_pts);
-    if (dw < 0.25f && dh < 0.25f)
+    float dw_raw = fabsf(pm->w_pts - w_pts);
+    float dh_raw = fabsf(pm->h_pts - h_pts);
+    if (dw_raw < 0.25f && dh_raw < 0.25f)
         return;
 
-    float delta_h = h_pts - pm->h_pts;
+    bool swap = (vp->rotation_steps == 1 || vp->rotation_steps == 3);
+    float old_disp_h = swap ? pm->w_pts : pm->h_pts;
     pm->w_pts = w_pts;
     pm->h_pts = h_pts;
-    if (w_pts > vp->max_w_pts)
-        vp->max_w_pts = w_pts;
+    float new_disp_w = swap ? h_pts : w_pts;
+    float new_disp_h = swap ? w_pts : h_pts;
+    if (new_disp_w > vp->max_w_pts)
+        vp->max_w_pts = new_disp_w;
 
+    float delta_h = new_disp_h - old_disp_h;
     if (fabsf(delta_h) >= 0.25f) {
         for (int32_t i = page_index + 1; i < vp->page_count; i++) {
             vp->pages[i].y_top_pts += delta_h;
@@ -94,7 +137,6 @@ void viewport_find_visible_range(
     float y_bot = (float)((scroll_y_px + (double)(view_h_px > 0 ? view_h_px : 1)) / px_per_pt);
 
     int32_t first = viewport_page_at_y_pts(vp, y_top);
-    /* Include previous page if its bottom still crosses y_top */
     if (first > 0 && vp->pages[first].y_top_pts > y_top)
         first--;
 

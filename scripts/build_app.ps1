@@ -37,7 +37,7 @@ $linkLines = @(
     "`"$buildDir\libmupdf_stripped.lib`"",
     "`"$buildDir\libthirdparty_stripped.lib`"",
     "`"$buildDir\libresources_base14.lib`"",
-    "kernel32.lib", "user32.lib", "gdi32.lib", "comdlg32.lib",
+    "kernel32.lib", "user32.lib", "gdi32.lib", "comdlg32.lib", "comctl32.lib",
     "shell32.lib", "advapi32.lib", "psapi.lib"
 )
 [System.IO.File]::WriteAllLines($linkRsp, $linkLines, [System.Text.Encoding]::ASCII)

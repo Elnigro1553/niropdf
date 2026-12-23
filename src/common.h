@@ -24,7 +24,7 @@
 #include <stdio.h>
 #include <math.h>
 
-#define NIRO_APP_NAME L"NiroPDF (C Native)"
+#define NIRO_APP_NAME L"NiroPDF"
 #define NIRO_PAGE_GAP_PTS 12.0f
 #define NIRO_BAND_HEIGHT 128
 #define NIRO_MUPDF_STORE_BYTES (2u * 1024u * 1024u) /* 2 MB hard store limit */
@@ -39,6 +39,98 @@ typedef enum ReadingTheme {
     THEME_SEPIA = 1,
     THEME_DARK  = 2
 } ReadingTheme;
+
+typedef enum ViewMode {
+    VIEW_SINGLE_PAGE = 0, /* Default: matches NiroPDF v1.0.3 */
+    VIEW_CONTINUOUS  = 1  /* Optional vertical continuous scroll */
+} ViewMode;
+
+typedef enum ZoomMode {
+    ZOOM_FIT_WIDTH = 0,
+    ZOOM_FIT_PAGE  = 1,
+    ZOOM_MANUAL    = 2
+} ZoomMode;
+
+typedef struct ThemePalette {
+    COLORREF viewport_bg;
+    COLORREF surface_bg;
+    COLORREF sidebar_bg;
+    COLORREF card_bg;
+    COLORREF input_bg;
+    COLORREF border_line;
+    COLORREF text_primary;
+    COLORREF text_secondary;
+    COLORREF btn_hover;
+    COLORREF btn_active_bg;
+    COLORREF btn_active_border;
+    COLORREF btn_active_fg;
+    COLORREF page_border;
+} ThemePalette;
+
+static inline ThemePalette niro_get_palette(ReadingTheme theme) {
+    ThemePalette p;
+    if (theme == THEME_SEPIA) {
+        p.viewport_bg       = RGB(0xE5, 0xD9, 0xBE);
+        p.surface_bg        = RGB(0xF2, 0xE8, 0xD0);
+        p.sidebar_bg        = RGB(0xEF, 0xE4, 0xCA);
+        p.card_bg           = RGB(0xF9, 0xF3, 0xE3);
+        p.input_bg          = RGB(0xFC, 0xF8, 0xEE);
+        p.border_line       = RGB(0xCF, 0xC0, 0x9E);
+        p.text_primary      = RGB(0x33, 0x29, 0x1E);
+        p.text_secondary    = RGB(0x6B, 0x5B, 0x45);
+        p.btn_hover         = RGB(0xE4, 0xD7, 0xB8);
+        p.btn_active_bg     = RGB(0xDF, 0xCF, 0xA9);
+        p.btn_active_border = RGB(0xB3, 0x9B, 0x6D);
+        p.btn_active_fg     = RGB(0x2B, 0x21, 0x14);
+        p.page_border       = RGB(0xC7, 0xB7, 0x93);
+    } else if (theme == THEME_DARK) {
+        p.viewport_bg       = RGB(0x18, 0x1A, 0x1F);
+        p.surface_bg        = RGB(0x22, 0x25, 0x2C);
+        p.sidebar_bg        = RGB(0x1F, 0x22, 0x28);
+        p.card_bg           = RGB(0x27, 0x2B, 0x33);
+        p.input_bg          = RGB(0x2D, 0x31, 0x3B);
+        p.border_line       = RGB(0x38, 0x3D, 0x4A);
+        p.text_primary      = RGB(0xE4, 0xE7, 0xEE);
+        p.text_secondary    = RGB(0x9B, 0xA3, 0xB4);
+        p.btn_hover         = RGB(0x31, 0x36, 0x42);
+        p.btn_active_bg     = RGB(0x2E, 0x43, 0x68);
+        p.btn_active_border = RGB(0x4C, 0x70, 0xAC);
+        p.btn_active_fg     = RGB(0xE6, 0xF0, 0xFF);
+        p.page_border       = RGB(0x34, 0x39, 0x46);
+    } else {
+        p.viewport_bg       = RGB(0xE6, 0xE8, 0xEC);
+        p.surface_bg        = RGB(0xF7, 0xF8, 0xFA);
+        p.sidebar_bg        = RGB(0xF4, 0xF5, 0xF8);
+        p.card_bg           = RGB(0xFF, 0xFF, 0xFF);
+        p.input_bg          = RGB(0xFF, 0xFF, 0xFF);
+        p.border_line       = RGB(0xD9, 0xDC, 0xE2);
+        p.text_primary      = RGB(0x22, 0x27, 0x30);
+        p.text_secondary    = RGB(0x55, 0x5B, 0x66);
+        p.btn_hover         = RGB(0xE6, 0xE8, 0xEC);
+        p.btn_active_bg     = RGB(0xDD, 0xE5, 0xF4);
+        p.btn_active_border = RGB(0x9B, 0xB4, 0xE2);
+        p.btn_active_fg     = RGB(0x18, 0x3A, 0x73);
+        p.page_border       = RGB(0xC8, 0xCD, 0xD6);
+    }
+    return p;
+}
+
+typedef struct PdfRectF {
+    float x0, y0, x1, y1;
+} PdfRectF;
+
+typedef struct PdfLinkTarget {
+    bool is_internal;
+    int32_t target_page;
+    char uri[512];
+} PdfLinkTarget;
+
+typedef struct PdfOutlineNode {
+    wchar_t *title;
+    int32_t page_index; /* -1 if no destination */
+    struct PdfOutlineNode *first_child;
+    struct PdfOutlineNode *next_sibling;
+} PdfOutlineNode;
 
 typedef struct SearchMatch {
     int32_t page_index;
@@ -69,16 +161,16 @@ typedef struct SearchIpcPacketHeader {
 
 static inline uint32_t niro_fold_vowel_accent(uint32_t c) {
     switch (c) {
-        case 0x00E1: case 0x00E0: case 0x00E4: case 0x00E2: case 0x00E3: return 'a'; /* á à ä â ã */
-        case 0x00C1: case 0x00C0: case 0x00C4: case 0x00C2: case 0x00C3: return 'A'; /* Á À Ä Â Ã */
-        case 0x00E9: case 0x00E8: case 0x00EB: case 0x00EA: return 'e';              /* é è ë ê */
-        case 0x00C9: case 0x00C8: case 0x00CB: case 0x00CA: return 'E';              /* É È Ë Ê */
-        case 0x00ED: case 0x00EC: case 0x00EF: case 0x00EE: return 'i';              /* í ì ï î */
-        case 0x00CD: case 0x00CC: case 0x00CF: case 0x00CE: return 'I';              /* Í Ì Ï Î */
-        case 0x00F3: case 0x00F2: case 0x00F6: case 0x00F4: case 0x00F5: return 'o'; /* ó ò ö ô õ */
-        case 0x00D3: case 0x00D2: case 0x00D6: case 0x00D4: case 0x00D5: return 'O'; /* Ó Ò Ö Ô Õ */
-        case 0x00FA: case 0x00F9: case 0x00FC: case 0x00FB: return 'u';              /* ú ù ü û */
-        case 0x00DA: case 0x00D9: case 0x00DC: case 0x00DB: return 'U';              /* Ú Ù Ü Û */
+        case 0x00E1: case 0x00E0: case 0x00E4: case 0x00E2: case 0x00E3: return 'a';
+        case 0x00C1: case 0x00C0: case 0x00C4: case 0x00C2: case 0x00C3: return 'A';
+        case 0x00E9: case 0x00E8: case 0x00EB: case 0x00EA: return 'e';
+        case 0x00C9: case 0x00C8: case 0x00CB: case 0x00CA: return 'E';
+        case 0x00ED: case 0x00EC: case 0x00EF: case 0x00EE: return 'i';
+        case 0x00CD: case 0x00CC: case 0x00CF: case 0x00CE: return 'I';
+        case 0x00F3: case 0x00F2: case 0x00F6: case 0x00F4: case 0x00F5: return 'o';
+        case 0x00D3: case 0x00D2: case 0x00D6: case 0x00D4: case 0x00D5: return 'O';
+        case 0x00FA: case 0x00F9: case 0x00FC: case 0x00FB: return 'u';
+        case 0x00DA: case 0x00D9: case 0x00DC: case 0x00DB: return 'U';
         default: return c;
     }
 }
@@ -87,7 +179,7 @@ static inline uint32_t niro_to_lower_simple(uint32_t c) {
     if (c >= 'A' && c <= 'Z')
         return c + 32;
     if (c >= 0x00C0 && c <= 0x00D6)
-        return c + 32; /* À..Ö -> à..ö, keeps Ñ -> ñ */
+        return c + 32;
     if (c >= 0x00D8 && c <= 0x00DE)
         return c + 32;
     return c;
@@ -96,6 +188,15 @@ static inline uint32_t niro_to_lower_simple(uint32_t c) {
 static inline bool niro_is_space(uint32_t c) {
     return c == ' ' || c == '\t' || c == '\r' || c == '\n' ||
            c == '\f' || c == '\v' || c == 0x00A0;
+}
+
+static inline bool niro_is_word_char(uint32_t c) {
+    if (c == '_') return true;
+    if ((c >= '0' && c <= '9') || (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z'))
+        return true;
+    if (c >= 0x00C0 && c <= 0x024F && c != 0x00D7 && c != 0x00F7)
+        return true;
+    return false;
 }
 
 static inline uint32_t niro_normalize_char(uint32_t c, bool match_case) {
@@ -199,19 +300,11 @@ static inline const wchar_t *niro_theme_name(ReadingTheme t) {
 }
 
 static inline COLORREF niro_theme_viewport_bg(ReadingTheme t) {
-    switch (t) {
-        case THEME_SEPIA: return RGB(0xE6, 0xDF, 0xCE);
-        case THEME_DARK:  return RGB(0x16, 0x18, 0x1D);
-        default:          return RGB(0xE5, 0xE7, 0xEB);
-    }
+    return niro_get_palette(t).viewport_bg;
 }
 
 static inline COLORREF niro_theme_page_border(ReadingTheme t) {
-    switch (t) {
-        case THEME_SEPIA: return RGB(0xC2, 0xB8, 0xA0);
-        case THEME_DARK:  return RGB(0x32, 0x36, 0x40);
-        default:          return RGB(0xC4, 0xC8, 0xCF);
-    }
+    return niro_get_palette(t).page_border;
 }
 
 /* Search worker entry point (implemented in search_worker.c) */

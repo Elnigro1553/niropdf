@@ -6,6 +6,12 @@
 
 typedef struct PdfEngineState PdfEngineState;
 
+typedef struct PdfTextSelection {
+    int32_t page_index;
+    int32_t start_char;
+    int32_t char_count;
+} PdfTextSelection;
+
 PdfEngineState *pdf_engine_create(size_t store_limit_bytes);
 void pdf_engine_destroy(PdfEngineState *eng);
 
@@ -18,11 +24,27 @@ const wchar_t *pdf_engine_path(const PdfEngineState *eng);
 bool pdf_engine_get_page_size(PdfEngineState *eng, int32_t page_index, float *out_w, float *out_h);
 void pdf_engine_empty_store(PdfEngineState *eng);
 void pdf_engine_trim_memory(PdfEngineState *eng);
+void pdf_engine_clear_interaction_cache(PdfEngineState *eng);
 
-/*
- * Renders the visible viewport using a single reusable DIBSection band of
- * width x NIRO_BAND_HEIGHT (BGRA32 top-down, zero extra copy).
- */
+/* Single-page mode (default): renders only current_page centered in viewport */
+void pdf_engine_paint_single_page(
+    PdfEngineState *eng,
+    HDC hdc_dest,
+    int dest_y_offset,
+    int view_w,
+    int view_h,
+    ViewportLayout *vp,
+    int32_t page_index,
+    double scroll_x_px,
+    double scroll_y_px,
+    double px_per_pt,
+    ReadingTheme theme,
+    const SearchMatch *matches,
+    int32_t match_count,
+    int32_t active_match_index,
+    const PdfTextSelection *selection);
+
+/* Continuous vertical scroll mode */
 void pdf_engine_paint_viewport(
     PdfEngineState *eng,
     HDC hdc_dest,
@@ -37,6 +59,61 @@ void pdf_engine_paint_viewport(
     bool placeholder_only,
     const SearchMatch *matches,
     int32_t match_count,
-    int32_t active_match_index);
+    int32_t active_match_index,
+    const PdfTextSelection *selection);
+
+/* On-demand thumbnail bitmap for virtualized sidebar (caller owns DeleteObject) */
+HBITMAP pdf_engine_render_thumbnail(
+    PdfEngineState *eng,
+    int32_t page_index,
+    int max_w,
+    int max_h,
+    ReadingTheme theme,
+    int *out_w,
+    int *out_h);
+
+/* Outline (bookmarks) */
+PdfOutlineNode *pdf_engine_load_outline(PdfEngineState *eng);
+void pdf_engine_free_outline(PdfOutlineNode *root);
+
+/* Coordinate conversion helper (screen-relative viewport px -> PDF page coords) */
+bool pdf_engine_viewport_to_page_pt(
+    PdfEngineState *eng,
+    const ViewportLayout *vp,
+    ViewMode mode,
+    int32_t current_page,
+    int view_w,
+    int view_h,
+    double scroll_x_px,
+    double scroll_y_px,
+    double px_per_pt,
+    int pt_x,
+    int pt_y,
+    int32_t *out_page_index,
+    float *out_page_x,
+    float *out_page_y);
+
+/* Lazy 1-page interaction APIs (links, text hit-test, word selection, copy) */
+bool pdf_engine_hit_test_link(PdfEngineState *eng, int32_t page_index, float page_x, float page_y, PdfLinkTarget *out_link);
+int32_t pdf_engine_hit_test_char(PdfEngineState *eng, int32_t page_index, float page_x, float page_y, float tolerance_pts);
+bool pdf_engine_get_word_bounds(PdfEngineState *eng, int32_t page_index, int32_t char_index, int32_t *out_start, int32_t *out_count);
+wchar_t *pdf_engine_copy_selection_text(PdfEngineState *eng, int32_t page_index, int32_t start_char, int32_t char_count);
+
+/* Computes display layout of a single page inside the viewport */
+void pdf_engine_single_page_layout(
+    const ViewportLayout *vp,
+    int32_t page_index,
+    int view_w,
+    int view_h,
+    double px_per_pt,
+    double margin_px,
+    double scroll_x_px,
+    double scroll_y_px,
+    int *out_left,
+    int *out_top,
+    int *out_w,
+    int *out_h,
+    double *out_total_w,
+    double *out_total_h);
 
 #endif /* NIRO_PDF_ENGINE_H */
