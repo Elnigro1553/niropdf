@@ -14,7 +14,7 @@ $cFiles = Get-ChildItem $srcDir -Filter "*.c" | Sort-Object Name | ForEach-Objec
 $rspPath = Join-Path $buildDir "app.rsp"
 $lines = @(
     "/nologo",
-    "/TC", "/std:c17", "/W4", "/wd4996", "/wd4200", "/wd4100",
+    "/TC", "/std:c17", "/utf-8", "/W4", "/wd4996", "/wd4200", "/wd4100",
     "/MT", "/O2", "/Oi", "/Gy", "/GL", "/MP",
     "/DNDEBUG", "/DWIN64", "/DUNICODE", "/D_UNICODE",
     "/I`"$srcDir`"",
@@ -24,6 +24,8 @@ $lines = @(
 ) + $cFiles
 [System.IO.File]::WriteAllLines($rspPath, $lines, [System.Text.Encoding]::ASCII)
 
+$resFile = Join-Path $buildDir "app.res"
+$rcFile = Join-Path $srcDir "app.rc"
 $linkRsp = Join-Path $buildDir "app_link.rsp"
 $linkLines = @(
     "/nologo",
@@ -34,6 +36,7 @@ $linkLines = @(
     "/OPT:ICF",
     "/OUT:`"$outExe`"",
     "`"$objDir\*.obj`"",
+    "`"$resFile`"",
     "`"$buildDir\libmupdf_stripped.lib`"",
     "`"$buildDir\libthirdparty_stripped.lib`"",
     "`"$buildDir\libresources_base14.lib`"",
@@ -46,6 +49,8 @@ $batPath = Join-Path $buildDir "build_app.bat"
 $bat = @"
 @echo off
 call "$vcvars" >nul
+if errorlevel 1 exit /b 1
+rc.exe /nologo /fo "$resFile" "$rcFile"
 if errorlevel 1 exit /b 1
 cl.exe @"$rspPath"
 if errorlevel 1 exit /b 1

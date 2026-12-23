@@ -1,5 +1,6 @@
 #include "pdf_engine.h"
 #include "mupdf/fitz.h"
+#include "mupdf/pdf.h"
 #include <emmintrin.h>
 
 /* Stubs for optional libarchive support disabled in stripped MuPDF build */
@@ -13,6 +14,8 @@ typedef struct CachedChar {
 } CachedChar;
 
 struct PdfEngineState {
+    NiroMuHeap mu_heap;
+    fz_alloc_context mu_alloc;
     fz_context *ctx;
     fz_document *doc;
     wchar_t path_w[MAX_PATH * 2];
@@ -365,17 +368,23 @@ static void ensure_cache_page(PdfEngineState *eng, int32_t page_index, bool need
     fz_empty_store(eng->ctx);
 }
 
-/* --- Public lifecycle --- */
+static bool init_mu_context(PdfEngineState *eng) {
+    eng->mu_heap.heap = HeapCreate(0, 0, 0);
+    eng->mu_heap.live_bytes = 0;
+    eng->mu_heap.peak_bytes = 0;
+    if (!eng->mu_heap.heap)
+        return false;
 
-PdfEngineState *pdf_engine_create(size_t store_limit_bytes) {
-    PdfEngineState *eng = (PdfEngineState *)calloc(1, sizeof(PdfEngineState));
-    if (!eng) return NULL;
-    eng->cache_page_index = -1;
-    eng->store_limit = store_limit_bytes > 0 ? store_limit_bytes : NIRO_MUPDF_STORE_BYTES;
-    eng->ctx = fz_new_context(NULL, NULL, eng->store_limit);
+    eng->mu_alloc.user = &eng->mu_heap;
+    eng->mu_alloc.malloc = niro_mu_malloc;
+    eng->mu_alloc.realloc = niro_mu_realloc;
+    eng->mu_alloc.free = niro_mu_free;
+
+    eng->ctx = fz_new_context(&eng->mu_alloc, NULL, eng->store_limit);
     if (!eng->ctx) {
-        free(eng);
-        return NULL;
+        HeapDestroy(eng->mu_heap.heap);
+        eng->mu_heap.heap = NULL;
+        return false;
     }
     fz_register_document_handlers(eng->ctx);
     fz_install_load_system_font_funcs(
@@ -383,6 +392,48 @@ PdfEngineState *pdf_engine_create(size_t store_limit_bytes) {
         win_load_system_font,
         win_load_system_cjk_font,
         win_load_system_fallback_font);
+    return true;
+}
+
+static void destroy_mu_context(PdfEngineState *eng) {
+    if (eng->ctx) {
+        fz_drop_context(eng->ctx);
+        eng->ctx = NULL;
+    }
+    if (eng->mu_heap.heap) {
+        HeapDestroy(eng->mu_heap.heap);
+        eng->mu_heap.heap = NULL;
+    }
+    eng->mu_heap.live_bytes = 0;
+}
+
+static void pdf_purge_all_caches(PdfEngineState *eng) {
+    if (!eng || !eng->ctx) return;
+    fz_empty_store(eng->ctx);
+    fz_purge_glyph_cache(eng->ctx);
+    if (eng->doc) {
+        pdf_document *pdoc = pdf_specifics(eng->ctx, eng->doc);
+        if (pdoc) {
+            pdf_clear_xref(eng->ctx, pdoc);
+            pdf_clear_xref(eng->ctx, pdoc);
+        }
+    }
+    if (eng->mu_heap.heap) {
+        HeapCompact(eng->mu_heap.heap, 0);
+    }
+}
+
+/* --- Public lifecycle --- */
+
+PdfEngineState *pdf_engine_create(size_t store_limit_bytes) {
+    PdfEngineState *eng = (PdfEngineState *)calloc(1, sizeof(PdfEngineState));
+    if (!eng) return NULL;
+    eng->cache_page_index = -1;
+    eng->store_limit = store_limit_bytes > 0 ? store_limit_bytes : NIRO_MUPDF_STORE_BYTES;
+    if (!init_mu_context(eng)) {
+        free(eng);
+        return NULL;
+    }
     return eng;
 }
 
@@ -390,10 +441,7 @@ void pdf_engine_destroy(PdfEngineState *eng) {
     if (!eng) return;
     pdf_engine_close(eng);
     free_band_dib(eng);
-    if (eng->ctx) {
-        fz_drop_context(eng->ctx);
-        eng->ctx = NULL;
-    }
+    destroy_mu_context(eng);
     free(eng);
 }
 
@@ -466,22 +514,22 @@ bool pdf_engine_open(
     if (out_page_count) *out_page_count = count;
     if (out_p0_w) *out_p0_w = p0w;
     if (out_p0_h) *out_p0_h = p0h;
-    fz_empty_store(eng->ctx);
+    pdf_purge_all_caches(eng);
     return true;
 }
 
 void pdf_engine_close(PdfEngineState *eng) {
     if (!eng) return;
     pdf_engine_clear_interaction_cache(eng);
-    if (eng->doc) {
+    if (eng->doc && eng->ctx) {
         fz_drop_document(eng->ctx, eng->doc);
         eng->doc = NULL;
     }
     eng->page_count = 0;
     eng->path_w[0] = L'\0';
-    if (eng->ctx) {
-        fz_empty_store(eng->ctx);
-    }
+    /* Destroy & recreate private MuPDF heap to return 100% of fragmented pages to Windows */
+    destroy_mu_context(eng);
+    init_mu_context(eng);
 }
 
 bool pdf_engine_is_open(const PdfEngineState *eng) {
@@ -527,8 +575,18 @@ void pdf_engine_empty_store(PdfEngineState *eng) {
 }
 
 void pdf_engine_trim_memory(PdfEngineState *eng) {
-    if (eng && eng->ctx) fz_empty_store(eng->ctx);
+    pdf_purge_all_caches(eng);
     HeapCompact(GetProcessHeap(), 0);
+}
+
+void pdf_engine_get_mupdf_mem(const PdfEngineState *eng, size_t *live_kb, size_t *peak_kb) {
+    if (!eng) {
+        if (live_kb) *live_kb = 0;
+        if (peak_kb) *peak_kb = 0;
+        return;
+    }
+    if (live_kb) *live_kb = eng->mu_heap.live_bytes / 1024;
+    if (peak_kb) *peak_kb = eng->mu_heap.peak_bytes / 1024;
 }
 
 /* Binary search first match index with page_index >= target */
@@ -842,8 +900,8 @@ void pdf_engine_paint_single_page(
     }
 
     if (page) fz_drop_page(eng->ctx, page);
-    fz_empty_store(eng->ctx);
-    if ((++eng->paint_counter & 31) == 0) {
+    pdf_purge_all_caches(eng);
+    if ((++eng->paint_counter & 15) == 0) {
         HeapCompact(GetProcessHeap(), 0);
     }
 }
@@ -943,8 +1001,8 @@ void pdf_engine_paint_viewport(
     for (int32_t k = 0; k < vis_count; k++) {
         if (pages[k]) fz_drop_page(eng->ctx, pages[k]);
     }
-    fz_empty_store(eng->ctx);
-    if ((++eng->paint_counter & 31) == 0) {
+    pdf_purge_all_caches(eng);
+    if ((++eng->paint_counter & 15) == 0) {
         HeapCompact(GetProcessHeap(), 0);
     }
 }
@@ -1024,7 +1082,7 @@ HBITMAP pdf_engine_render_thumbnail(
     fz_catch(eng->ctx) {
         if (hbmp) { DeleteObject(hbmp); hbmp = NULL; }
     }
-    fz_empty_store(eng->ctx);
+    pdf_purge_all_caches(eng);
     return hbmp;
 }
 
@@ -1080,7 +1138,7 @@ PdfOutlineNode *pdf_engine_load_outline(PdfEngineState *eng) {
         pdf_engine_free_outline(root);
         root = NULL;
     }
-    fz_empty_store(eng->ctx);
+    pdf_purge_all_caches(eng);
     return root;
 }
 

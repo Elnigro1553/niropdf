@@ -26,10 +26,66 @@
 
 #define NIRO_APP_NAME L"NiroPDF"
 #define NIRO_PAGE_GAP_PTS 12.0f
-#define NIRO_BAND_HEIGHT 128
-#define NIRO_MUPDF_STORE_BYTES (2u * 1024u * 1024u) /* 2 MB hard store limit */
-#define NIRO_SEARCH_RECYCLE_PAGES 512
-#define NIRO_SEARCH_EMPTY_STORE_PAGES 64
+#define NIRO_BAND_HEIGHT 64
+#define NIRO_MUPDF_STORE_BYTES  (1024u * 1024u) /* 1 MB hard store limit (UI) */
+#define NIRO_WORKER_STORE_BYTES (512u * 1024u)  /* 512 KB hard store limit (worker) */
+#define NIRO_SEARCH_RECYCLE_PAGES 128
+#define NIRO_SEARCH_EMPTY_STORE_PAGES 16
+
+typedef struct NiroMuHeap {
+    HANDLE heap;
+    size_t live_bytes;
+    size_t peak_bytes;
+} NiroMuHeap;
+
+static inline void *niro_mu_malloc(void *user, size_t size) {
+    NiroMuHeap *h = (NiroMuHeap *)user;
+    if (!h || !h->heap) return NULL;
+    if (size == 0) return NULL;
+    void *p = HeapAlloc(h->heap, 0, size);
+    if (p) {
+        SIZE_T actual = HeapSize(h->heap, 0, p);
+        if (actual == (SIZE_T)-1) actual = size;
+        h->live_bytes += (size_t)actual;
+        if (h->live_bytes > h->peak_bytes) h->peak_bytes = h->live_bytes;
+    }
+    return p;
+}
+
+static inline void *niro_mu_realloc(void *user, void *ptr, size_t size) {
+    NiroMuHeap *h = (NiroMuHeap *)user;
+    if (!h || !h->heap) return NULL;
+    if (!ptr) return niro_mu_malloc(user, size);
+    SIZE_T old_sz = HeapSize(h->heap, 0, ptr);
+    if (old_sz == (SIZE_T)-1) old_sz = 0;
+    if (size == 0) {
+        if (h->live_bytes >= (size_t)old_sz) h->live_bytes -= (size_t)old_sz;
+        else h->live_bytes = 0;
+        HeapFree(h->heap, 0, ptr);
+        return NULL;
+    }
+    void *np = HeapReAlloc(h->heap, 0, ptr, size);
+    if (np) {
+        SIZE_T new_sz = HeapSize(h->heap, 0, np);
+        if (new_sz == (SIZE_T)-1) new_sz = size;
+        if (h->live_bytes >= (size_t)old_sz) h->live_bytes -= (size_t)old_sz;
+        else h->live_bytes = 0;
+        h->live_bytes += (size_t)new_sz;
+        if (h->live_bytes > h->peak_bytes) h->peak_bytes = h->live_bytes;
+    }
+    return np;
+}
+
+static inline void niro_mu_free(void *user, void *ptr) {
+    NiroMuHeap *h = (NiroMuHeap *)user;
+    if (!h || !h->heap || !ptr) return;
+    SIZE_T sz = HeapSize(h->heap, 0, ptr);
+    if (sz != (SIZE_T)-1) {
+        if (h->live_bytes >= (size_t)sz) h->live_bytes -= (size_t)sz;
+        else h->live_bytes = 0;
+    }
+    HeapFree(h->heap, 0, ptr);
+}
 
 #define WM_APP_SEARCH_PROGRESS (WM_APP + 1)
 #define WM_APP_SEARCH_DONE     (WM_APP + 2)

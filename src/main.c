@@ -137,14 +137,19 @@ static void enable_dpi_awareness(void) {
     if (fn) fn(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
 }
 
-static void apply_dwm_dark_titlebar(HWND hwnd, bool dark) {
+static void apply_dwm_titlebar_theme(HWND hwnd, ReadingTheme theme) {
     HMODULE dwm = LoadLibraryW(L"dwmapi.dll");
     if (!dwm) return;
     typedef HRESULT(WINAPI *DwmSetAttrFn)(HWND, DWORD, LPCVOID, DWORD);
     DwmSetAttrFn fn = (DwmSetAttrFn)GetProcAddress(dwm, "DwmSetWindowAttribute");
     if (fn) {
-        BOOL val = dark ? TRUE : FALSE;
-        fn(hwnd, 20 /* DWMWA_USE_IMMERSIVE_DARK_MODE */, &val, sizeof(val));
+        ThemePalette pal = niro_get_palette(theme);
+        BOOL dark = (theme == THEME_DARK) ? TRUE : FALSE;
+        COLORREF caption = pal.surface_bg;
+        COLORREF text = pal.text_primary;
+        fn(hwnd, 20 /* DWMWA_USE_IMMERSIVE_DARK_MODE */, &dark, sizeof(dark));
+        fn(hwnd, 35 /* DWMWA_CAPTION_COLOR */, &caption, sizeof(caption));
+        fn(hwnd, 36 /* DWMWA_TEXT_COLOR */, &text, sizeof(text));
     }
     FreeLibrary(dwm);
 }
@@ -386,6 +391,13 @@ static void go_to_page(AppState *app, int32_t page_index, bool scroll_to_bottom,
     }
 
     app->current_page = clamped;
+    /* Fetch actual dimensions of target page BEFORE computing FitWidth/FitPage zoom */
+    if (app->view_mode == VIEW_SINGLE_PAGE) {
+        float rw = 0.0f, rh = 0.0f;
+        if (pdf_engine_get_page_size(app->engine, clamped, &rw, &rh)) {
+            viewport_update_page_size(&app->viewport, clamped, rw, rh);
+        }
+    }
     compute_effective_zoom(app);
 
     if (app->view_mode == VIEW_SINGLE_PAGE) {
@@ -654,6 +666,12 @@ static void switch_to_tab(AppState *app, int32_t new_idx) {
 
     sidebar_set_document(app->sidebar, app->engine, pc, app->current_page);
     layout_controls(app);
+    {
+        float rw = 0.0f, rh = 0.0f;
+        if (pdf_engine_get_page_size(app->engine, app->current_page, &rw, &rh)) {
+            viewport_update_page_size(&app->viewport, app->current_page, rw, rh);
+        }
+    }
     compute_effective_zoom(app);
     update_scrollbars(app);
     sync_page_box_and_title(app);
@@ -751,7 +769,7 @@ static void cycle_theme(AppState *app) {
     if (app->edit_bg_brush) DeleteObject(app->edit_bg_brush);
     app->edit_bg_brush = CreateSolidBrush(niro_get_palette(app->theme).input_bg);
 
-    apply_dwm_dark_titlebar(app->hwnd, app->theme == THEME_DARK);
+    apply_dwm_titlebar_theme(app->hwnd, app->theme);
     sidebar_apply_theme(app->sidebar, app->theme);
     update_controls_state(app);
     InvalidateRect(app->hwnd, NULL, FALSE);
@@ -1119,6 +1137,11 @@ static void paint_statusbar(AppState *app, HDC hdc) {
 
 static void draw_owner_button(AppState *app, const DRAWITEMSTRUCT *dis) {
     ThemePalette pal = niro_get_palette(app->theme);
+    /* Paint parent surface background first so rounded corners have zero white fringe */
+    HBRUSH bg_br = CreateSolidBrush(pal.surface_bg);
+    FillRect(dis->hDC, &dis->rcItem, bg_br);
+    DeleteObject(bg_br);
+
     int id = (int)dis->CtlID;
     bool disabled = (dis->itemState & ODS_DISABLED) != 0;
     bool pressed  = (dis->itemState & ODS_SELECTED) != 0;
@@ -1135,7 +1158,7 @@ static void draw_owner_button(AppState *app, const DRAWITEMSTRUCT *dis) {
     COLORREF bdr  = active ? pal.btn_active_border : (pressed ? pal.border_line : pal.surface_bg);
     COLORREF fg   = disabled ? pal.border_line : (active ? pal.btn_active_fg : pal.text_primary);
 
-    draw_round_rect(dis->hDC, dis->rcItem, spx(app, 4), fill, bdr);
+    draw_round_rect(dis->hDC, dis->rcItem, spx(app, 6), fill, bdr);
 
     wchar_t text[64] = {0};
     GetWindowTextW(dis->hwndItem, text, 64);
@@ -1209,7 +1232,7 @@ static LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM l
             app->btn_sidebar    = make_btn(hwnd, L"Panel", IDC_BTN_SIDEBAR);
             app->btn_open       = make_btn(hwnd, L"Abrir", IDC_BTN_OPEN);
             app->btn_prev_page  = make_btn(hwnd, L"◄", IDC_BTN_PREV_PAGE);
-            app->edit_page      = CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", L"", WS_CHILD | WS_VISIBLE | ES_NUMBER | ES_CENTER, 0, 0, 10, 10, hwnd, (HMENU)IDC_EDIT_PAGE, NULL, NULL);
+            app->edit_page      = CreateWindowExW(0, L"EDIT", L"", WS_CHILD | WS_VISIBLE | ES_NUMBER | ES_CENTER, 0, 0, 10, 10, hwnd, (HMENU)IDC_EDIT_PAGE, NULL, NULL);
             app->lbl_total      = CreateWindowW(L"STATIC", L"/ 0", WS_CHILD | WS_VISIBLE | SS_LEFT, 0, 0, 10, 10, hwnd, (HMENU)IDC_STATIC_TOTAL, NULL, NULL);
             app->btn_next_page  = make_btn(hwnd, L"►", IDC_BTN_NEXT_PAGE);
             app->btn_zoom_out   = make_btn(hwnd, L"-", IDC_BTN_ZOOM_OUT);
@@ -1224,7 +1247,7 @@ static LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM l
             app->btn_theme      = make_btn(hwnd, L"Claro", IDC_BTN_THEME);
             app->btn_fullscreen = make_btn(hwnd, L"F11", IDC_BTN_FULLSCREEN);
 
-            app->edit_search      = CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", L"", WS_CHILD | ES_AUTOHSCROLL, 0, 0, 10, 10, hwnd, (HMENU)IDC_EDIT_SEARCH, NULL, NULL);
+            app->edit_search      = CreateWindowExW(0, L"EDIT", L"", WS_CHILD | ES_AUTOHSCROLL, 0, 0, 10, 10, hwnd, (HMENU)IDC_EDIT_SEARCH, NULL, NULL);
             app->btn_prev_match   = make_btn(hwnd, L"▲", IDC_BTN_PREV_MATCH);
             app->btn_next_match   = make_btn(hwnd, L"▼", IDC_BTN_NEXT_MATCH);
             app->btn_match_case   = make_btn(hwnd, L"Aa", IDC_BTN_MATCH_CASE);
@@ -1241,7 +1264,7 @@ static LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM l
             tabs_init(&app->tabs);
             app->sidebar = sidebar_create(hwnd, app->ui_font);
             sidebar_apply_theme(app->sidebar, app->theme);
-            apply_dwm_dark_titlebar(hwnd, app->theme == THEME_DARK);
+            apply_dwm_titlebar_theme(hwnd, app->theme);
 
             refresh_recent(app);
             DragAcceptFiles(hwnd, TRUE);
@@ -1316,6 +1339,20 @@ static LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM l
                 MoveToEx(hdc, 0, tbh + th - 1, NULL); LineTo(hdc, w, tbh + th - 1);
                 if (sh > 0) {
                     MoveToEx(hdc, 0, tbh + th + sh - 1, NULL); LineTo(hdc, w, tbh + th + sh - 1);
+                }
+                /* Crisp 1px flat borders around borderless edit controls */
+                HWND edits[2] = { app->edit_page, app->search_bar_visible ? app->edit_search : NULL };
+                for (int ei = 0; ei < 2; ei++) {
+                    if (!edits[ei]) continue;
+                    RECT er;
+                    GetWindowRect(edits[ei], &er);
+                    MapWindowPoints(HWND_DESKTOP, hwnd, (LPPOINT)&er, 2);
+                    InflateRect(&er, 1, 1);
+                    HBRUSH ebr = CreateSolidBrush(pal.input_bg);
+                    HGDIOBJ ob = SelectObject(hdc, ebr);
+                    Rectangle(hdc, er.left, er.top, er.right, er.bottom);
+                    SelectObject(hdc, ob);
+                    DeleteObject(ebr);
                 }
                 SelectObject(hdc, op);
                 DeleteObject(pen);
@@ -1898,6 +1935,11 @@ static int run_benchmark(const wchar_t *pdf_path, const wchar_t *query_w, const 
         pdf_engine_free_outline(ol);
     }
 
+    size_t mu_open_live = 0, mu_open_peak = 0;
+    pdf_engine_get_mupdf_mem(eng, &mu_open_live, &mu_open_peak);
+    float p2027_w = 0, p2027_h = 0;
+    if (page_count > 2026) pdf_engine_get_page_size(eng, 2026, &p2027_w, &p2027_h);
+
     size_t ws_open = 0, priv_open = 0;
     niro_get_process_memory_kb(&ws_open, &priv_open);
 
@@ -1935,6 +1977,8 @@ static int run_benchmark(const wchar_t *pdf_path, const wchar_t *query_w, const 
     double ct_deep_l_ms = niro_now_ms() - ct_deep_l_start;
 
     pdf_engine_trim_memory(eng);
+    size_t mu_idle_live = 0, mu_idle_peak = 0;
+    pdf_engine_get_mupdf_mem(eng, &mu_idle_live, &mu_idle_peak);
     size_t ws_idle = 0, priv_idle = 0;
     niro_get_process_memory_kb(&ws_idle, &priv_idle);
 
@@ -1942,11 +1986,15 @@ static int run_benchmark(const wchar_t *pdf_path, const wchar_t *query_w, const 
     search_client_start(sc, pdf_path, query_w, 0, false);
 
     size_t peak_ui_ws = ws_idle, peak_ui_priv = priv_idle;
+    size_t peak_comb_ws = ws_idle, peak_comb_priv = priv_idle;
     while (search_client_is_running(sc)) {
-        size_t wu = 0, pu = 0;
+        size_t wu = 0, pu = 0, wkw = 0, wkp = 0;
         niro_get_process_memory_kb(&wu, &pu);
+        search_client_peak_worker_mem_kb(sc, &wkw, &wkp);
         if (wu > peak_ui_ws) peak_ui_ws = wu;
         if (pu > peak_ui_priv) peak_ui_priv = pu;
+        if (wu + wkw > peak_comb_ws) peak_comb_ws = wu + wkw;
+        if (pu + wkp > peak_comb_priv) peak_comb_priv = pu + wkp;
         Sleep(20);
     }
     search_client_wait(sc);
@@ -1962,8 +2010,8 @@ static int run_benchmark(const wchar_t *pdf_path, const wchar_t *query_w, const 
     size_t ws_after = 0, priv_after = 0;
     niro_get_process_memory_kb(&ws_after, &priv_after);
 
-    BENCH_LOG("=== NIROPDF C NATIVE HITO 2 BENCHMARK (MuPDF 1.28.7 stripped, 2 MB store, 128px bands) ===\n");
-    BENCH_LOG("Pages:                  %d\n", page_count);
+    BENCH_LOG("=== NIROPDF C NATIVE HITO 2.1 BENCHMARK (Private Heap + pdf_clear_xref + 64px bands) ===\n");
+    BENCH_LOG("Pages:                  %d (p.1: %.0fx%.0f pt | p.2027: %.0fx%.0f pt)\n", page_count, p0w, p0h, p2027_w, p2027_h);
     BENCH_LOG("Open time:              %.2f ms\n", open_ms);
     BENCH_LOG("Outline load:           %.2f ms (%d nodes)\n", ol_ms, ol_nodes);
     BENCH_LOG("Single p.1 (Light):     %.2f ms\n", sp1_ms);
@@ -1971,6 +2019,8 @@ static int run_benchmark(const wchar_t *pdf_path, const wchar_t *query_w, const 
     BENCH_LOG("Single p.%d (Sepia):   %.2f ms\n", deep_page + 1, sp_deep_s_ms);
     BENCH_LOG("Single p.%d (Dark):    %.2f ms\n", deep_page + 1, sp_deep_d_ms);
     BENCH_LOG("Continuous p.%d (L):   %.2f ms\n", deep_page + 1, ct_deep_l_ms);
+    BENCH_LOG("MuPDF heap after open:  Live %.2f MB | Peak %.2f MB\n", mu_open_live / 1024.0, mu_open_peak / 1024.0);
+    BENCH_LOG("MuPDF heap after trim:  Live %.2f MB | Peak %.2f MB\n", mu_idle_live / 1024.0, mu_idle_peak / 1024.0);
     BENCH_LOG("Startup RAM:            WS %.2f MB | Private %.2f MB\n", ws0 / 1024.0, priv0 / 1024.0);
     BENCH_LOG("After Open+Outline RAM: WS %.2f MB | Private %.2f MB\n", ws_open / 1024.0, priv_open / 1024.0);
     BENCH_LOG("After Render p.1:       WS %.2f MB | Private %.2f MB\n", ws_p0 / 1024.0, priv_p0 / 1024.0);
@@ -1980,6 +2030,7 @@ static int run_benchmark(const wchar_t *pdf_path, const wchar_t *query_w, const 
     BENCH_LOG("Search total time:      %.2f ms\n", total_ms);
     BENCH_LOG("UI Peak (search):       WS %.2f MB | Private %.2f MB\n", peak_ui_ws / 1024.0, peak_ui_priv / 1024.0);
     BENCH_LOG("Worker Peak:            WS %.2f MB | Private %.2f MB\n", wkr_ws / 1024.0, wkr_priv / 1024.0);
+    BENCH_LOG("Combined Peak (UI+Wkr): WS %.2f MB | Private %.2f MB\n", peak_comb_ws / 1024.0, peak_comb_priv / 1024.0);
     BENCH_LOG("UI After Search:        WS %.2f MB | Private %.2f MB\n", ws_after / 1024.0, priv_after / 1024.0);
     BENCH_LOG("Matches array RAM:      %.2f KB (%d x 20 bytes)\n", (matches * 20.0) / 1024.0, matches);
     BENCH_LOG("Viewport array RAM:     %.2f KB (%d x 12 bytes)\n", (page_count * 12.0) / 1024.0, page_count);
@@ -2027,6 +2078,8 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPWSTR lpCmdLi
     wc.style = CS_HREDRAW | CS_VREDRAW | CS_DBLCLKS;
     wc.lpfnWndProc = MainWndProc;
     wc.hInstance = hInstance;
+    wc.hIcon = LoadIconW(hInstance, MAKEINTRESOURCEW(1));
+    wc.hIconSm = (HICON)LoadImageW(hInstance, MAKEINTRESOURCEW(1), IMAGE_ICON, GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON), 0);
     wc.hCursor = LoadCursorW(NULL, IDC_ARROW);
     wc.hbrBackground = NULL;
     wc.lpszClassName = L"NiroPdfNativeWnd";

@@ -1,5 +1,6 @@
 #include "common.h"
 #include "mupdf/fitz.h"
+#include "mupdf/pdf.h"
 
 /*
  * Ephemeral search worker process.
@@ -105,6 +106,85 @@ static fz_rect quad_to_rect(fz_quad q) {
     return r;
 }
 
+static bool worker_open_ctx_and_doc(
+    NiroMuHeap *mu_heap,
+    fz_alloc_context *mu_alloc,
+    fz_context **out_ctx,
+    fz_document **out_doc,
+    const char *pdf_path_u8,
+    int32_t *out_page_count)
+{
+    mu_heap->heap = HeapCreate(0, 0, 0);
+    mu_heap->live_bytes = 0;
+    mu_heap->peak_bytes = 0;
+    if (!mu_heap->heap) return false;
+
+    mu_alloc->user = mu_heap;
+    mu_alloc->malloc = niro_mu_malloc;
+    mu_alloc->realloc = niro_mu_realloc;
+    mu_alloc->free = niro_mu_free;
+
+    fz_context *ctx = fz_new_context(mu_alloc, NULL, NIRO_WORKER_STORE_BYTES);
+    if (!ctx) {
+        HeapDestroy(mu_heap->heap);
+        mu_heap->heap = NULL;
+        return false;
+    }
+    fz_register_document_handlers(ctx);
+
+    fz_document *doc = NULL;
+    int32_t page_count = 0;
+    fz_try(ctx) {
+        doc = fz_open_document(ctx, pdf_path_u8);
+        page_count = fz_count_pages(ctx, doc);
+    }
+    fz_catch(ctx) {
+        if (doc) fz_drop_document(ctx, doc);
+        doc = NULL;
+    }
+    if (!doc || page_count <= 0) {
+        fz_drop_context(ctx);
+        HeapDestroy(mu_heap->heap);
+        mu_heap->heap = NULL;
+        return false;
+    }
+
+    *out_ctx = ctx;
+    *out_doc = doc;
+    if (out_page_count) *out_page_count = page_count;
+    return true;
+}
+
+static void worker_close_ctx_and_doc(NiroMuHeap *mu_heap, fz_context **ctx, fz_document **doc) {
+    if (*doc && *ctx) {
+        fz_drop_document(*ctx, *doc);
+        *doc = NULL;
+    }
+    if (*ctx) {
+        fz_drop_context(*ctx);
+        *ctx = NULL;
+    }
+    if (mu_heap->heap) {
+        HeapDestroy(mu_heap->heap);
+        mu_heap->heap = NULL;
+    }
+    mu_heap->live_bytes = 0;
+}
+
+static void worker_purge_caches(NiroMuHeap *mu_heap, fz_context *ctx, fz_document *doc) {
+    if (!ctx) return;
+    fz_empty_store(ctx);
+    fz_purge_glyph_cache(ctx);
+    if (doc) {
+        pdf_document *pdoc = pdf_specifics(ctx, doc);
+        if (pdoc) {
+            pdf_clear_xref(ctx, pdoc);
+            pdf_clear_xref(ctx, pdoc);
+        }
+    }
+    if (mu_heap->heap) HeapCompact(mu_heap->heap, 0);
+}
+
 int run_search_worker(int argc, wchar_t **argv) {
     HANDLE h_out = GetStdHandle(STD_OUTPUT_HANDLE);
     if (!h_out || h_out == INVALID_HANDLE_VALUE)
@@ -143,29 +223,13 @@ int run_search_worker(int argc, wchar_t **argv) {
         return 0;
     }
 
-    fz_context *ctx = fz_new_context(NULL, NULL, NIRO_MUPDF_STORE_BYTES);
-    if (!ctx) {
-        free(qnorm);
-        free(pdf_path_u8);
-        send_packet(h_out, SEARCH_PKT_ERROR, 0, 0, NULL);
-        return 1;
-    }
-    fz_register_document_handlers(ctx);
-
+    NiroMuHeap mu_heap = {0};
+    fz_alloc_context mu_alloc = {0};
+    fz_context *ctx = NULL;
     fz_document *doc = NULL;
     int32_t page_count = 0;
 
-    fz_try(ctx) {
-        doc = fz_open_document(ctx, pdf_path_u8);
-        page_count = fz_count_pages(ctx, doc);
-    }
-    fz_catch(ctx) {
-        if (doc) fz_drop_document(ctx, doc);
-        doc = NULL;
-    }
-
-    if (!doc || page_count <= 0) {
-        fz_drop_context(ctx);
+    if (!worker_open_ctx_and_doc(&mu_heap, &mu_alloc, &ctx, &doc, pdf_path_u8, &page_count)) {
         free(qnorm);
         free(pdf_path_u8);
         send_packet(h_out, SEARCH_PKT_ERROR, 0, 0, NULL);
@@ -176,12 +240,13 @@ int run_search_worker(int argc, wchar_t **argv) {
         start_page = 0;
 
     if (!send_packet(h_out, SEARCH_PKT_HEADER, 0, (uint32_t)page_count, NULL)) {
-        fz_drop_document(ctx, doc);
-        fz_drop_context(ctx);
+        worker_close_ctx_and_doc(&mu_heap, &ctx, &doc);
         free(qnorm);
         free(pdf_path_u8);
         return 0;
     }
+
+    worker_purge_caches(&mu_heap, ctx, doc);
 
     CharBuf cb = {0};
     charbuf_reserve(&cb, 8192);
@@ -198,17 +263,11 @@ int run_search_worker(int argc, wchar_t **argv) {
     for (int32_t step = 0; step < page_count && pipe_ok; step++) {
         int32_t pidx = (start_page + step) % page_count;
 
-        /* Periodically recycle the entire MuPDF document to purge indirect object cache */
+        /* Periodically destroy & recreate the private MuPDF heap to return 100% of fragmented pages to Windows */
         if (step > 0 && (step % NIRO_SEARCH_RECYCLE_PAGES) == 0) {
-            fz_drop_document(ctx, doc);
-            doc = NULL;
-            fz_empty_store(ctx);
+            worker_close_ctx_and_doc(&mu_heap, &ctx, &doc);
             HeapCompact(GetProcessHeap(), 0);
-            fz_try(ctx) {
-                doc = fz_open_document(ctx, pdf_path_u8);
-            }
-            fz_catch(ctx) {
-                doc = NULL;
+            if (!worker_open_ctx_and_doc(&mu_heap, &mu_alloc, &ctx, &doc, pdf_path_u8, NULL)) {
                 break;
             }
         }
@@ -308,7 +367,7 @@ int run_search_worker(int argc, wchar_t **argv) {
         }
 
         if (((step + 1) % NIRO_SEARCH_EMPTY_STORE_PAGES) == 0) {
-            fz_empty_store(ctx);
+            worker_purge_caches(&mu_heap, ctx, doc);
             if (batch_count > 0 && pipe_ok) {
                 pipe_ok = send_packet(h_out, SEARCH_PKT_MATCHES, batch_count, (uint32_t)(step + 1), batch);
                 batch_count = 0;
@@ -327,8 +386,7 @@ int run_search_worker(int argc, wchar_t **argv) {
 
     free(cb.norm);
     free(cb.quads);
-    if (doc) fz_drop_document(ctx, doc);
-    fz_drop_context(ctx);
+    worker_close_ctx_and_doc(&mu_heap, &ctx, &doc);
     free(qnorm);
     free(pdf_path_u8);
     return 0;
