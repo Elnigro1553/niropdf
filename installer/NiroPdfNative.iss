@@ -1,10 +1,13 @@
 ; Instalador oficial de NiroPDF C Native para Windows (x64)
 ; Sin requisito de .NET ni VC++ Redistributable — 1 solo ejecutable portable (~4.5 MB)
 #define MyAppName "NiroPDF"
-#define MyAppVersion "2.0.0-native"
+#define MyAppVersion "2.0.0"
 #define MyAppPublisher "NiroPDF"
 #define MyAppURL "https://github.com/nonnezzz/niropdf"
 #define MyAppExeName "niropdf.exe"
+#ifndef MyExePath
+  #define MyExePath "..\build\niropdf.exe"
+#endif
 
 [Setup]
 AppId={{7A1B3C4D-9E2F-48A1-B654-3F2E1D0C9B8A}
@@ -41,7 +44,7 @@ Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{
 Name: "associatepdf"; Description: "Registrar NiroPDF para abrir archivos .pdf (""Abrir con..."")"; GroupDescription: "Integración con Windows"
 
 [Files]
-Source: "..\build\niropdf.exe"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#MyExePath}"; DestDir: "{app}"; DestName: "{#MyAppExeName}"; Flags: ignoreversion
 Source: "..\assets\perrolibro.ico"; DestDir: "{app}"; Flags: ignoreversion
 
 [Icons]
