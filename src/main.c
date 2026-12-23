@@ -5,6 +5,8 @@
 #include "storage.h"
 #include "tabs.h"
 #include "sidebar.h"
+#include "appendix_win.h"
+#include "sessions_ui.h"
 #include <commdlg.h>
 #include <shellapi.h>
 
@@ -41,13 +43,19 @@
 #define IDM_FIT_WIDTH      2004
 #define IDM_FIT_PAGE       2005
 #define IDM_ROT_LEFT       2006
-#define IDM_ROT_RIGHT      2007
+#define IDM_ROT_RIGHT       2007
+#define IDM_AP_MARK         2008
+#define IDM_SESS_NEW        2009
+#define IDM_AP_OPEN_BASE    2100
+#define IDM_AP_DEL_BASE     2200
+#define IDM_SESS_START_BASE 2300
 
 /* Timers */
 #define IDT_DEFERRED_PAINT 3001
 #define IDT_STATUS_MEM     3002
 #define IDT_THUMB_RENDER   3003
 #define IDT_SAVE_HISTORY   3004
+#define IDT_SESSION_TICK   3005
 
 /* Chrome dimensions (logical DIPs) */
 #define TABBAR_H    30
@@ -123,6 +131,21 @@ typedef struct AppState {
     /* Recent history for Home tab */
     HistoryEntry recent[NIRO_MAX_HISTORY];
     int32_t recent_count;
+
+    /* Appendices for active document */
+    AppendixEntry appendices[NIRO_MAX_APPENDICES];
+    int32_t appendix_count;
+    AppendixWindow *appendix_win;
+
+    /* Reading sessions & timer */
+    ReadingSessionPlan sessions[NIRO_MAX_SESSIONS];
+    int32_t session_count;
+    int32_t active_session_idx; /* -1 if none */
+    bool session_running;
+    int32_t unsaved_session_sec;
+    RECT status_sess_rc;
+    RECT status_pause_rc;
+    RECT status_stop_rc;
 } AppState;
 
 static AppState *g_app = NULL;
@@ -592,7 +615,7 @@ static void execute_search(AppState *app) {
     }
     app->active_match = 0;
     app->jumped_to_first_match = false;
-    search_client_start(app->search, pdf_engine_path(app->engine), q, app->current_page, app->search_match_case);
+    search_client_start(app->search, app->engine, q, app->current_page, app->search_match_case);
     update_search_label(app);
 }
 
@@ -612,6 +635,8 @@ static void switch_to_tab(AppState *app, int32_t new_idx) {
     app->status_override[0] = L'\0';
 
     /* Full hibernation of outgoing document => 0 RAM for inactive tabs */
+    if (app->appendix_win) { appendix_win_close(app->appendix_win); app->appendix_win = NULL; }
+    app->appendix_count = 0;
     pdf_engine_close(app->engine);
     sidebar_clear_document(app->sidebar);
     viewport_free(&app->viewport);
@@ -643,6 +668,7 @@ static void switch_to_tab(AppState *app, int32_t new_idx) {
     }
 
     tab->page_count = pc;
+    app->appendix_count = storage_load_appendices(tab->file_path, app->appendices, NIRO_MAX_APPENDICES);
     viewport_init(&app->viewport, pc, p0w, p0h);
     viewport_set_rotation(&app->viewport, tab->rotation_steps);
 
@@ -707,10 +733,12 @@ static void close_tab(AppState *app, int32_t idx) {
     bool was_active = (idx == app->tabs.active_index);
     if (was_active) {
         save_active_tab_state(app);
+        search_client_clear(app->search);
+        if (app->appendix_win) { appendix_win_close(app->appendix_win); app->appendix_win = NULL; }
+        app->appendix_count = 0;
         pdf_engine_close(app->engine);
         sidebar_clear_document(app->sidebar);
         viewport_free(&app->viewport);
-        search_client_clear(app->search);
     }
     tabs_remove(&app->tabs, idx);
     if (was_active) {
@@ -771,6 +799,8 @@ static void cycle_theme(AppState *app) {
 
     apply_dwm_titlebar_theme(app->hwnd, app->theme);
     sidebar_apply_theme(app->sidebar, app->theme);
+    if (appendix_win_is_open(app->appendix_win))
+        appendix_win_refresh_theme(app->appendix_win, app->theme);
     update_controls_state(app);
     InvalidateRect(app->hwnd, NULL, FALSE);
 }
@@ -975,6 +1005,155 @@ static bool hit_test_tabbar(AppState *app, int mx, int my, bool middle_click) {
     return false;
 }
 
+/* --- Appendices & Reading Sessions helpers --- */
+
+static int cmp_appendix(const void *a, const void *b) {
+    return ((const AppendixEntry *)a)->start_page_index - ((const AppendixEntry *)b)->start_page_index;
+}
+
+static void mark_current_page_as_appendix(AppState *app) {
+    if (!has_doc(app) || app->appendix_count >= NIRO_MAX_APPENDICES) return;
+    wchar_t def_name[64];
+    swprintf(def_name, 64, L"Apéndice %d", app->appendix_count + 1);
+    wchar_t chosen[128] = {0};
+    if (!appendix_prompt_name(app->hwnd, app->current_page + 1, def_name, chosen, 128, app->theme, app->ui_font, app->dpi_scale))
+        return;
+
+    AppendixEntry ae;
+    memset(&ae, 0, sizeof(ae));
+    wcsncpy_s(ae.name, 128, chosen, _TRUNCATE);
+    ae.start_page_index = app->current_page;
+    app->appendices[app->appendix_count++] = ae;
+    qsort(app->appendices, (size_t)app->appendix_count, sizeof(AppendixEntry), cmp_appendix);
+    storage_save_appendices(pdf_engine_path(app->engine), app->appendices, app->appendix_count);
+
+    if (appendix_win_is_open(app->appendix_win)) {
+        appendix_win_update(app->appendix_win, app->appendices, app->appendix_count, -1);
+    }
+    swprintf(app->status_override, 256, L"Apéndice guardado: %s (Pág. %d)", ae.name, ae.start_page_index + 1);
+    invalidate_statusbar(app);
+}
+
+static void open_appendix_index(AppState *app, int32_t idx) {
+    if (!has_doc(app) || idx < 0 || idx >= app->appendix_count) return;
+    if (appendix_win_is_open(app->appendix_win)) {
+        appendix_win_update(app->appendix_win, app->appendices, app->appendix_count, idx);
+    } else {
+        if (app->appendix_win) appendix_win_close(app->appendix_win);
+        app->appendix_win = appendix_win_open(
+            app->hwnd, app->engine, app->appendices, app->appendix_count, idx,
+            app->theme, app->ui_font, app->dpi_scale);
+    }
+}
+
+static void remove_appendix_index(AppState *app, int32_t idx) {
+    if (!has_doc(app) || idx < 0 || idx >= app->appendix_count) return;
+    for (int32_t i = idx; i + 1 < app->appendix_count; i++) app->appendices[i] = app->appendices[i + 1];
+    app->appendix_count--;
+    storage_save_appendices(pdf_engine_path(app->engine), app->appendices, app->appendix_count);
+    if (appendix_win_is_open(app->appendix_win)) {
+        if (app->appendix_count == 0) { appendix_win_close(app->appendix_win); app->appendix_win = NULL; }
+        else appendix_win_update(app->appendix_win, app->appendices, app->appendix_count, 0);
+    }
+}
+
+static void activate_session_index(AppState *app, int32_t idx, bool open_linked) {
+    if (idx < 0 || idx >= app->session_count) return;
+    ReadingSessionPlan *s = &app->sessions[idx];
+    if (open_linked && s->file_path[0]) {
+        if (GetFileAttributesW(s->file_path) != INVALID_FILE_ATTRIBUTES) {
+            if (!has_doc(app) || _wcsicmp(pdf_engine_path(app->engine), s->file_path) != 0) {
+                open_pdf_path(app, s->file_path);
+            }
+        }
+    }
+    app->active_session_idx = idx;
+    app->session_running = true;
+    app->unsaved_session_sec = 0;
+    SetTimer(app->hwnd, IDT_SESSION_TICK, 1000, NULL);
+    invalidate_statusbar(app);
+    if (!has_doc(app)) invalidate_viewport(app);
+}
+
+static void toggle_pause_session(AppState *app) {
+    if (app->active_session_idx < 0) return;
+    app->session_running = !app->session_running;
+    if (app->session_running) {
+        SetTimer(app->hwnd, IDT_SESSION_TICK, 1000, NULL);
+    } else {
+        KillTimer(app->hwnd, IDT_SESSION_TICK);
+        app->unsaved_session_sec = 0;
+        storage_save_sessions(app->sessions, app->session_count);
+    }
+    invalidate_statusbar(app);
+    if (!has_doc(app)) invalidate_viewport(app);
+}
+
+static void stop_active_session(AppState *app) {
+    KillTimer(app->hwnd, IDT_SESSION_TICK);
+    app->active_session_idx = -1;
+    app->session_running = false;
+    app->unsaved_session_sec = 0;
+    storage_save_sessions(app->sessions, app->session_count);
+    invalidate_statusbar(app);
+    if (!has_doc(app)) invalidate_viewport(app);
+}
+
+static void create_new_session(AppState *app, bool auto_start) {
+    if (app->session_count >= NIRO_MAX_SESSIONS) return;
+    ReadingSessionPlan plan;
+    const wchar_t *sugg = has_doc(app) ? pdf_engine_path(app->engine) : NULL;
+    if (!session_dialog_show(app->hwnd, NULL, sugg, &plan, app->theme, app->ui_font, app->dpi_scale))
+        return;
+    app->sessions[app->session_count] = plan;
+    int32_t idx = app->session_count++;
+    storage_save_sessions(app->sessions, app->session_count);
+    if (auto_start) activate_session_index(app, idx, !has_doc(app));
+    if (!has_doc(app)) invalidate_viewport(app);
+}
+
+static void edit_session_index(AppState *app, int32_t idx) {
+    if (idx < 0 || idx >= app->session_count) return;
+    ReadingSessionPlan updated;
+    if (!session_dialog_show(app->hwnd, &app->sessions[idx], NULL, &updated, app->theme, app->ui_font, app->dpi_scale))
+        return;
+    app->sessions[idx] = updated;
+    storage_save_sessions(app->sessions, app->session_count);
+    invalidate_statusbar(app);
+    if (!has_doc(app)) invalidate_viewport(app);
+}
+
+static void delete_session_index(AppState *app, int32_t idx) {
+    if (idx < 0 || idx >= app->session_count) return;
+    if (app->active_session_idx == idx) stop_active_session(app);
+    else if (app->active_session_idx > idx) app->active_session_idx--;
+    for (int32_t i = idx; i + 1 < app->session_count; i++) app->sessions[i] = app->sessions[i + 1];
+    app->session_count--;
+    storage_save_sessions(app->sessions, app->session_count);
+    if (!has_doc(app)) invalidate_viewport(app);
+}
+
+static void show_quick_sessions_menu(AppState *app) {
+    if (app->session_count == 0) {
+        create_new_session(app, true);
+        return;
+    }
+    HMENU menu = CreatePopupMenu();
+    for (int32_t i = 0; i < app->session_count; i++) {
+        wchar_t dur[32], tgt[32], label[200];
+        session_format_duration(session_effective_today_sec(&app->sessions[i]), dur, 32);
+        session_format_target(app->sessions[i].target_minutes, tgt, 32);
+        swprintf(label, 200, L"▶ %s (%s / %s)", app->sessions[i].name, dur, tgt);
+        AppendMenuW(menu, MF_STRING, IDM_SESS_START_BASE + i, label);
+    }
+    AppendMenuW(menu, MF_SEPARATOR, 0, NULL);
+    AppendMenuW(menu, MF_STRING, IDM_SESS_NEW, L"+ Nueva sesión...");
+    POINT pt = { app->status_sess_rc.left, app->status_sess_rc.top };
+    ClientToScreen(app->hwnd, &pt);
+    TrackPopupMenu(menu, TPM_LEFTALIGN | TPM_BOTTOMALIGN, pt.x, pt.y, 0, app->hwnd, NULL);
+    DestroyMenu(menu);
+}
+
 static void paint_home_screen(AppState *app, HDC hdc, RECT vr) {
     ThemePalette pal = niro_get_palette(app->theme);
     HBRUSH bg = CreateSolidBrush(pal.viewport_bg);
@@ -1020,32 +1199,111 @@ static void paint_home_screen(AppState *app, HDC hdc, RECT vr) {
     }
     y += spx(app, 54);
 
+    /* Recent files + Reading sessions layout */
+    int half_gap = spx(app, 20);
+    bool two_col = (cw >= spx(app, 580));
+    int left_w = two_col ? (cw - half_gap) / 2 : cw;
+    int right_x = two_col ? (cx + left_w + half_gap) : cx;
+    int right_w = two_col ? (cw - left_w - half_gap) : cw;
+
+    int ly = y;
     SelectObject(hdc, app->ui_font_bold);
-    RECT rh = { cx, y, cx + cw, y + spx(app, 22) };
+    RECT rh = { cx, ly, cx + left_w, ly + spx(app, 22) };
     SetTextColor(hdc, pal.text_primary);
     DrawTextW(hdc, L"Documentos recientes", -1, &rh, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
-    y += spx(app, 28);
+    ly += spx(app, 28);
 
     SelectObject(hdc, app->ui_font);
     int row_h = spx(app, 42);
-    for (int32_t i = 0; i < app->recent_count && i < 8 && y + row_h < vr.bottom - spx(app, 16); i++) {
-        RECT crc = { cx, y, cx + cw, y + row_h - spx(app, 4) };
+    for (int32_t i = 0; i < app->recent_count && i < 8 && ly + row_h < vr.bottom - spx(app, 16); i++) {
+        RECT crc = { cx, ly, cx + left_w, ly + row_h - spx(app, 4) };
         draw_round_rect(hdc, crc, spx(app, 6), pal.card_bg, pal.border_line);
         const wchar_t *fn = wcsrchr(app->recent[i].file_path, L'\\');
         fn = fn ? fn + 1 : app->recent[i].file_path;
-        RECT nrc = { crc.left + spx(app, 12), crc.top + spx(app, 4), crc.right - spx(app, 120), crc.top + spx(app, 20) };
+        RECT nrc = { crc.left + spx(app, 10), crc.top + spx(app, 4), crc.right - spx(app, 78), crc.top + spx(app, 20) };
         SetTextColor(hdc, pal.text_primary);
         DrawTextW(hdc, fn, -1, &nrc, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
 
-        RECT prc = { crc.left + spx(app, 12), crc.top + spx(app, 20), crc.right - spx(app, 12), crc.bottom - spx(app, 3) };
+        RECT prc = { crc.left + spx(app, 10), crc.top + spx(app, 20), crc.right - spx(app, 10), crc.bottom - spx(app, 3) };
         SetTextColor(hdc, pal.text_secondary);
         DrawTextW(hdc, app->recent[i].file_path, -1, &prc, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
 
         wchar_t pg[32];
-        swprintf(pg, 32, L"Pág %d / %d", app->recent[i].last_page_index + 1, app->recent[i].page_count);
-        RECT pgrc = { crc.right - spx(app, 110), crc.top, crc.right - spx(app, 12), crc.bottom };
+        swprintf(pg, 32, L"%d / %d", app->recent[i].last_page_index + 1, app->recent[i].page_count);
+        RECT pgrc = { crc.right - spx(app, 76), crc.top, crc.right - spx(app, 10), crc.top + spx(app, 22) };
         DrawTextW(hdc, pg, -1, &pgrc, DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
-        y += row_h;
+        ly += row_h;
+    }
+
+    int ry = two_col ? y : (ly + spx(app, 16));
+    SelectObject(hdc, app->ui_font_bold);
+    RECT sh = { right_x, ry, right_x + right_w - spx(app, 96), ry + spx(app, 22) };
+    SetTextColor(hdc, pal.text_primary);
+    DrawTextW(hdc, L"Sesiones de lectura", -1, &sh, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+
+    RECT new_btn = { right_x + right_w - spx(app, 92), ry - spx(app, 1), right_x + right_w, ry + spx(app, 23) };
+    draw_round_rect(hdc, new_btn, spx(app, 5), pal.btn_active_bg, pal.btn_active_border);
+    SetTextColor(hdc, pal.btn_active_fg);
+    SelectObject(hdc, app->ui_font);
+    DrawTextW(hdc, L"+ Nueva", -1, &new_btn, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+    ry += spx(app, 28);
+
+    int srow_h = spx(app, 56);
+    if (app->session_count == 0) {
+        RECT emp = { right_x, ry, right_x + right_w, ry + spx(app, 42) };
+        draw_round_rect(hdc, emp, spx(app, 6), pal.card_bg, pal.border_line);
+        SetTextColor(hdc, pal.text_secondary);
+        DrawTextW(hdc, L"Sin sesiones aún — pulsa + Nueva", -1, &emp, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+    } else {
+        for (int32_t i = 0; i < app->session_count && i < 6 && ry + srow_h < vr.bottom - spx(app, 16); i++) {
+            ReadingSessionPlan *s = &app->sessions[i];
+            bool act = (i == app->active_session_idx);
+            RECT scrc = { right_x, ry, right_x + right_w, ry + srow_h - spx(app, 6) };
+            draw_round_rect(hdc, scrc, spx(app, 6), pal.card_bg, act ? pal.btn_active_border : pal.border_line);
+
+            RECT snrc = { scrc.left + spx(app, 10), scrc.top + spx(app, 5), scrc.right - spx(app, 134), scrc.top + spx(app, 22) };
+            SetTextColor(hdc, pal.text_primary);
+            SelectObject(hdc, app->ui_font_bold);
+            DrawTextW(hdc, s->name, -1, &snrc, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+
+            SelectObject(hdc, app->ui_font);
+            int32_t today_s = session_effective_today_sec(s);
+            wchar_t dur[32], tgt[32], prog[96];
+            session_format_duration(today_s, dur, 32);
+            session_format_target(s->target_minutes, tgt, 32);
+            swprintf(prog, 96, L"%s / %s", dur, tgt);
+            RECT sprc = { scrc.left + spx(app, 10), scrc.top + spx(app, 22), scrc.right - spx(app, 134), scrc.top + spx(app, 36) };
+            SetTextColor(hdc, pal.text_secondary);
+            DrawTextW(hdc, prog, -1, &sprc, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+
+            /* Progress bar */
+            int pbx0 = scrc.left + spx(app, 10);
+            int pbx1 = scrc.right - spx(app, 134);
+            int pby  = scrc.bottom - spx(app, 8);
+            RECT pbg = { pbx0, pby, pbx1, pby + spx(app, 4) };
+            HBRUSH pbg_br = CreateSolidBrush(pal.border_line);
+            FillRect(hdc, &pbg, pbg_br); DeleteObject(pbg_br);
+            double frac = (double)today_s / fmax(1.0, (double)s->target_minutes * 60.0);
+            if (frac > 1.0) frac = 1.0;
+            if (frac > 0.0) {
+                RECT pfg = { pbx0, pby, pbx0 + (int)((pbx1 - pbx0) * frac), pby + spx(app, 4) };
+                HBRUSH pfg_br = CreateSolidBrush(pal.btn_active_border);
+                FillRect(hdc, &pfg, pfg_br); DeleteObject(pfg_br);
+            }
+
+            /* Action buttons: Play/Pause, Edit, Delete */
+            RECT bplay = { scrc.right - spx(app, 124), scrc.top + spx(app, 12), scrc.right - spx(app, 68), scrc.bottom - spx(app, 12) };
+            RECT bedit = { scrc.right - spx(app, 64),  scrc.top + spx(app, 12), scrc.right - spx(app, 36), scrc.bottom - spx(app, 12) };
+            RECT bdel  = { scrc.right - spx(app, 32),  scrc.top + spx(app, 12), scrc.right - spx(app, 8),  scrc.bottom - spx(app, 12) };
+            draw_round_rect(hdc, bplay, spx(app, 4), act && app->session_running ? pal.btn_active_bg : pal.surface_bg, pal.border_line);
+            SetTextColor(hdc, pal.text_primary);
+            DrawTextW(hdc, (act && app->session_running) ? L"Pausa" : L"Iniciar", -1, &bplay, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+            draw_round_rect(hdc, bedit, spx(app, 4), pal.surface_bg, pal.border_line);
+            DrawTextW(hdc, L"✎", -1, &bedit, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+            draw_round_rect(hdc, bdel, spx(app, 4), pal.surface_bg, pal.border_line);
+            DrawTextW(hdc, L"✕", -1, &bdel, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+            ry += srow_h;
+        }
     }
 
     SelectObject(hdc, oldf);
@@ -1060,27 +1318,50 @@ static bool handle_home_click(AppState *app, int mx, int my) {
     int y = vr.top + spx(app, 36) + spx(app, 38) + spx(app, 34);
 
     if (my >= y && my < y + spx(app, 34)) {
-        if (mx >= cx && mx < cx + spx(app, 160)) {
-            prompt_open_pdf(app);
-            return true;
-        }
+        if (mx >= cx && mx < cx + spx(app, 160)) { prompt_open_pdf(app); return true; }
         if (app->recent_count > 0 && mx >= cx + spx(app, 172) && mx < cx + cw) {
             open_pdf_path(app, app->recent[0].file_path);
             return true;
         }
     }
-    y += spx(app, 54) + spx(app, 28);
+    y += spx(app, 54);
+    int half_gap = spx(app, 20);
+    bool two_col = (cw >= spx(app, 580));
+    int left_w = two_col ? (cw - half_gap) / 2 : cw;
+    int right_x = two_col ? (cx + left_w + half_gap) : cx;
+    int right_w = two_col ? (cw - left_w - half_gap) : cw;
+
+    int ly = y + spx(app, 28);
     int row_h = spx(app, 42);
-    for (int32_t i = 0; i < app->recent_count && i < 8 && y + row_h < vr.bottom - spx(app, 16); i++) {
-        if (mx >= cx && mx < cx + cw && my >= y && my < y + row_h - spx(app, 4)) {
-            if (GetFileAttributesW(app->recent[i].file_path) != INVALID_FILE_ATTRIBUTES) {
+    for (int32_t i = 0; i < app->recent_count && i < 8 && ly + row_h < vr.bottom - spx(app, 16); i++) {
+        if (mx >= cx && mx < cx + left_w && my >= ly && my < ly + row_h - spx(app, 4)) {
+            if (GetFileAttributesW(app->recent[i].file_path) != INVALID_FILE_ATTRIBUTES)
                 open_pdf_path(app, app->recent[i].file_path);
-            } else {
+            else
                 MessageBoxW(app->hwnd, L"El archivo ya no existe.", NIRO_APP_NAME, MB_OK | MB_ICONINFORMATION);
-            }
             return true;
         }
-        y += row_h;
+        ly += row_h;
+    }
+
+    int ry = two_col ? y : (ly + spx(app, 16));
+    if (mx >= right_x + right_w - spx(app, 92) && mx < right_x + right_w && my >= ry - spx(app, 1) && my < ry + spx(app, 23)) {
+        create_new_session(app, false);
+        return true;
+    }
+    ry += spx(app, 28);
+    int srow_h = spx(app, 56);
+    for (int32_t i = 0; i < app->session_count && i < 6 && ry + srow_h < vr.bottom - spx(app, 16); i++) {
+        if (my >= ry && my < ry + srow_h - spx(app, 6) && mx >= right_x && mx < right_x + right_w) {
+            if (mx >= right_x + right_w - spx(app, 32)) { delete_session_index(app, i); return true; }
+            if (mx >= right_x + right_w - spx(app, 64)) { edit_session_index(app, i); return true; }
+            if (mx >= right_x + right_w - spx(app, 124)) {
+                if (i == app->active_session_idx) toggle_pause_session(app);
+                else activate_session_index(app, i, true);
+                return true;
+            }
+        }
+        ry += srow_h;
     }
     return false;
 }
@@ -1131,7 +1412,53 @@ static void paint_statusbar(AppState *app, HDC hdc) {
     SetBkMode(hdc, TRANSPARENT);
     SetTextColor(hdc, pal.text_secondary);
     HFONT oldf = (HFONT)SelectObject(hdc, app->ui_font);
-    DrawTextW(hdc, status, -1, &rc, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+
+    /* Right-side session timer / quick-start controls */
+    int right_edge = rc.right - spx(app, 6);
+    memset(&app->status_sess_rc, 0, sizeof(RECT));
+    memset(&app->status_pause_rc, 0, sizeof(RECT));
+    memset(&app->status_stop_rc, 0, sizeof(RECT));
+    int left_limit = rc.right;
+
+    if (app->active_session_idx >= 0 && app->active_session_idx < app->session_count) {
+        ReadingSessionPlan *s = &app->sessions[app->active_session_idx];
+        wchar_t dur[32], tgt[32], ttxt[160];
+        int32_t today_s = session_effective_today_sec(s);
+        session_format_duration(today_s, dur, 32);
+        session_format_target(s->target_minutes, tgt, 32);
+        bool done = (today_s >= s->target_minutes * 60);
+        swprintf(ttxt, 160, L"%s %s  %s / %s", done ? L"✓" : (app->session_running ? L"●" : L"⏸"), s->name, dur, tgt);
+
+        SIZE sz = {0};
+        GetTextExtentPoint32W(hdc, ttxt, (int)wcslen(ttxt), &sz);
+        int bw = spx(app, 22);
+        app->status_stop_rc  = (RECT){ right_edge - bw, rc.top + spx(app, 3), right_edge, rc.bottom - spx(app, 3) };
+        right_edge -= (bw + spx(app, 3));
+        app->status_pause_rc = (RECT){ right_edge - bw, rc.top + spx(app, 3), right_edge, rc.bottom - spx(app, 3) };
+        right_edge -= (bw + spx(app, 6));
+        app->status_sess_rc  = (RECT){ right_edge - sz.cx - spx(app, 12), rc.top + spx(app, 3), right_edge, rc.bottom - spx(app, 3) };
+        left_limit = app->status_sess_rc.left - spx(app, 8);
+
+        draw_round_rect(hdc, app->status_sess_rc, spx(app, 4), pal.btn_active_bg, pal.btn_active_border);
+        SetTextColor(hdc, pal.btn_active_fg);
+        DrawTextW(hdc, ttxt, -1, &app->status_sess_rc, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+        draw_round_rect(hdc, app->status_pause_rc, spx(app, 4), pal.card_bg, pal.border_line);
+        SetTextColor(hdc, pal.text_primary);
+        DrawTextW(hdc, app->session_running ? L"⏸" : L"▶", -1, &app->status_pause_rc, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+        draw_round_rect(hdc, app->status_stop_rc, spx(app, 4), pal.card_bg, pal.border_line);
+        DrawTextW(hdc, L"■", -1, &app->status_stop_rc, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+    } else {
+        int bw = spx(app, 78);
+        app->status_sess_rc = (RECT){ right_edge - bw, rc.top + spx(app, 3), right_edge, rc.bottom - spx(app, 3) };
+        left_limit = app->status_sess_rc.left - spx(app, 8);
+        draw_round_rect(hdc, app->status_sess_rc, spx(app, 4), pal.card_bg, pal.border_line);
+        SetTextColor(hdc, pal.text_primary);
+        DrawTextW(hdc, L"Sesiones", -1, &app->status_sess_rc, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+    }
+
+    RECT tr = { rc.left, rc.top, left_limit, rc.bottom };
+    SetTextColor(hdc, pal.text_secondary);
+    DrawTextW(hdc, status, -1, &tr, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
     SelectObject(hdc, oldf);
 }
 
@@ -1181,6 +1508,22 @@ static void show_page_context_menu(AppState *app, int screen_x, int screen_y) {
         AppendMenuW(menu, MF_STRING, IDM_COPY_TEXT, L"Copiar texto seleccionado\tCtrl+C");
         AppendMenuW(menu, MF_SEPARATOR, 0, NULL);
     }
+    wchar_t mark_lbl[128];
+    swprintf(mark_lbl, 128, L"Marcar página %d como inicio de apéndice...\tCtrl+Shift+A", app->current_page + 1);
+    AppendMenuW(menu, MF_STRING, IDM_AP_MARK, mark_lbl);
+    if (app->appendix_count > 0) {
+        HMENU open_sub = CreatePopupMenu();
+        HMENU del_sub  = CreatePopupMenu();
+        for (int32_t i = 0; i < app->appendix_count; i++) {
+            wchar_t lbl[160];
+            swprintf(lbl, 160, L"%s (Pág. %d)", app->appendices[i].name, app->appendices[i].start_page_index + 1);
+            AppendMenuW(open_sub, MF_STRING, IDM_AP_OPEN_BASE + i, lbl);
+            AppendMenuW(del_sub, MF_STRING, IDM_AP_DEL_BASE + i, lbl);
+        }
+        AppendMenuW(menu, MF_POPUP, (UINT_PTR)open_sub, L"Abrir apéndice (ventana flotante)");
+        AppendMenuW(menu, MF_POPUP, (UINT_PTR)del_sub, L"Eliminar apéndice");
+    }
+    AppendMenuW(menu, MF_SEPARATOR, 0, NULL);
     AppendMenuW(menu, MF_STRING | (app->view_mode == VIEW_SINGLE_PAGE ? MF_CHECKED : 0), IDM_MODE_SINGLE, L"Vista Individual (NiroPDF)\tCtrl+M");
     AppendMenuW(menu, MF_STRING | (app->view_mode == VIEW_CONTINUOUS ? MF_CHECKED : 0), IDM_MODE_CONT, L"Vista Continua Deslizante\tCtrl+M");
     AppendMenuW(menu, MF_SEPARATOR, 0, NULL);
@@ -1267,6 +1610,8 @@ static LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM l
             apply_dwm_titlebar_theme(hwnd, app->theme);
 
             refresh_recent(app);
+            app->session_count = storage_load_sessions(app->sessions, NIRO_MAX_SESSIONS);
+            app->active_session_idx = -1;
             DragAcceptFiles(hwnd, TRUE);
             SetTimer(hwnd, IDT_STATUS_MEM, 500, NULL);
             SetTimer(hwnd, IDT_THUMB_RENDER, 30, NULL);
@@ -1407,7 +1752,13 @@ static LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM l
         case WM_LBUTTONDOWN: {
             int mx = (short)LOWORD(lParam);
             int my = (short)HIWORD(lParam);
-            if (!app->is_fullscreen && hit_test_tabbar(app, mx, my, false)) return 0;
+            POINT pt = { mx, my };
+            if (!app->is_fullscreen) {
+                if (PtInRect(&app->status_pause_rc, pt)) { toggle_pause_session(app); return 0; }
+                if (PtInRect(&app->status_stop_rc, pt))  { stop_active_session(app); return 0; }
+                if (PtInRect(&app->status_sess_rc, pt))  { show_quick_sessions_menu(app); return 0; }
+                if (hit_test_tabbar(app, mx, my, false)) return 0;
+            }
 
             if (!app->is_fullscreen && has_doc(app) && sidebar_is_visible(app->sidebar)) {
                 int sw = sidebar_width(app->sidebar);
@@ -1766,6 +2117,19 @@ static LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM l
             } else if (wParam == IDT_SAVE_HISTORY) {
                 KillTimer(hwnd, IDT_SAVE_HISTORY);
                 save_current_history(app);
+            } else if (wParam == IDT_SESSION_TICK) {
+                if (app->active_session_idx >= 0 && app->active_session_idx < app->session_count && app->session_running) {
+                    session_add_second(&app->sessions[app->active_session_idx]);
+                    app->unsaved_session_sec++;
+                    if (app->unsaved_session_sec >= 30) {
+                        app->unsaved_session_sec = 0;
+                        storage_save_sessions(app->sessions, app->session_count);
+                    }
+                    invalidate_statusbar(app);
+                    if (!has_doc(app)) invalidate_viewport(app);
+                } else {
+                    KillTimer(hwnd, IDT_SESSION_TICK);
+                }
             }
             return 0;
 
@@ -1811,6 +2175,16 @@ static LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM l
                 case IDC_BTN_THEME:      cycle_theme(app); break;
                 case IDC_BTN_FULLSCREEN: toggle_fullscreen(app); break;
                 case IDM_COPY_TEXT:      copy_selected_text(app); break;
+                case IDM_AP_MARK:        mark_current_page_as_appendix(app); break;
+                case IDM_SESS_NEW:       create_new_session(app, true); break;
+                default:
+                    if (id >= IDM_AP_OPEN_BASE && id < IDM_AP_OPEN_BASE + NIRO_MAX_APPENDICES)
+                        open_appendix_index(app, id - IDM_AP_OPEN_BASE);
+                    else if (id >= IDM_AP_DEL_BASE && id < IDM_AP_DEL_BASE + NIRO_MAX_APPENDICES)
+                        remove_appendix_index(app, id - IDM_AP_DEL_BASE);
+                    else if (id >= IDM_SESS_START_BASE && id < IDM_SESS_START_BASE + NIRO_MAX_SESSIONS)
+                        activate_session_index(app, id - IDM_SESS_START_BASE, true);
+                    break;
             }
             return 0;
         }
@@ -1857,7 +2231,10 @@ static LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM l
             KillTimer(hwnd, IDT_STATUS_MEM);
             KillTimer(hwnd, IDT_THUMB_RENDER);
             KillTimer(hwnd, IDT_SAVE_HISTORY);
+            KillTimer(hwnd, IDT_SESSION_TICK);
+            storage_save_sessions(app->sessions, app->session_count);
             save_active_tab_state(app);
+            if (app->appendix_win) { appendix_win_close(app->appendix_win); app->appendix_win = NULL; }
             search_client_destroy(app->search);
             app->search = NULL;
             sidebar_destroy(app->sidebar);
@@ -1983,34 +2360,30 @@ static int run_benchmark(const wchar_t *pdf_path, const wchar_t *query_w, const 
     niro_get_process_memory_kb(&ws_idle, &priv_idle);
 
     SearchClient *sc = search_client_create(NULL);
-    search_client_start(sc, pdf_path, query_w, 0, false);
+    search_client_start(sc, eng, query_w, 0, false);
 
     size_t peak_ui_ws = ws_idle, peak_ui_priv = priv_idle;
-    size_t peak_comb_ws = ws_idle, peak_comb_priv = priv_idle;
     while (search_client_is_running(sc)) {
-        size_t wu = 0, pu = 0, wkw = 0, wkp = 0;
+        size_t wu = 0, pu = 0;
         niro_get_process_memory_kb(&wu, &pu);
-        search_client_peak_worker_mem_kb(sc, &wkw, &wkp);
         if (wu > peak_ui_ws) peak_ui_ws = wu;
         if (pu > peak_ui_priv) peak_ui_priv = pu;
-        if (wu + wkw > peak_comb_ws) peak_comb_ws = wu + wkw;
-        if (pu + wkp > peak_comb_priv) peak_comb_priv = pu + wkp;
-        Sleep(20);
+        Sleep(15);
     }
     search_client_wait(sc);
 
     int32_t matches = search_client_match_count(sc);
     double first_ms = search_client_first_match_ms(sc);
     double total_ms = search_client_total_ms(sc);
-    size_t wkr_ws = 0, wkr_priv = 0;
-    search_client_peak_worker_mem_kb(sc, &wkr_ws, &wkr_priv);
 
-    Sleep(300);
+    Sleep(200);
     pdf_engine_trim_memory(eng);
+    size_t mu_after_live = 0, mu_after_peak = 0;
+    pdf_engine_get_mupdf_mem(eng, &mu_after_live, &mu_after_peak);
     size_t ws_after = 0, priv_after = 0;
     niro_get_process_memory_kb(&ws_after, &priv_after);
 
-    BENCH_LOG("=== NIROPDF C NATIVE HITO 2.1 BENCHMARK (Private Heap + pdf_clear_xref + 64px bands) ===\n");
+    BENCH_LOG("=== NIROPDF C NATIVE HITO 3 BENCHMARK (In-Process Search + Private Heap + pdf_clear_xref) ===\n");
     BENCH_LOG("Pages:                  %d (p.1: %.0fx%.0f pt | p.2027: %.0fx%.0f pt)\n", page_count, p0w, p0h, p2027_w, p2027_h);
     BENCH_LOG("Open time:              %.2f ms\n", open_ms);
     BENCH_LOG("Outline load:           %.2f ms (%d nodes)\n", ol_ms, ol_nodes);
@@ -2021,6 +2394,7 @@ static int run_benchmark(const wchar_t *pdf_path, const wchar_t *query_w, const 
     BENCH_LOG("Continuous p.%d (L):   %.2f ms\n", deep_page + 1, ct_deep_l_ms);
     BENCH_LOG("MuPDF heap after open:  Live %.2f MB | Peak %.2f MB\n", mu_open_live / 1024.0, mu_open_peak / 1024.0);
     BENCH_LOG("MuPDF heap after trim:  Live %.2f MB | Peak %.2f MB\n", mu_idle_live / 1024.0, mu_idle_peak / 1024.0);
+    BENCH_LOG("MuPDF heap post-search: Live %.2f MB | Peak %.2f MB\n", mu_after_live / 1024.0, mu_after_peak / 1024.0);
     BENCH_LOG("Startup RAM:            WS %.2f MB | Private %.2f MB\n", ws0 / 1024.0, priv0 / 1024.0);
     BENCH_LOG("After Open+Outline RAM: WS %.2f MB | Private %.2f MB\n", ws_open / 1024.0, priv_open / 1024.0);
     BENCH_LOG("After Render p.1:       WS %.2f MB | Private %.2f MB\n", ws_p0 / 1024.0, priv_p0 / 1024.0);
@@ -2028,10 +2402,8 @@ static int run_benchmark(const wchar_t *pdf_path, const wchar_t *query_w, const 
     BENCH_LOG("Search matches:         %d\n", matches);
     BENCH_LOG("Search 1st match:       %.2f ms\n", first_ms);
     BENCH_LOG("Search total time:      %.2f ms\n", total_ms);
-    BENCH_LOG("UI Peak (search):       WS %.2f MB | Private %.2f MB\n", peak_ui_ws / 1024.0, peak_ui_priv / 1024.0);
-    BENCH_LOG("Worker Peak:            WS %.2f MB | Private %.2f MB\n", wkr_ws / 1024.0, wkr_priv / 1024.0);
-    BENCH_LOG("Combined Peak (UI+Wkr): WS %.2f MB | Private %.2f MB\n", peak_comb_ws / 1024.0, peak_comb_priv / 1024.0);
-    BENCH_LOG("UI After Search:        WS %.2f MB | Private %.2f MB\n", ws_after / 1024.0, priv_after / 1024.0);
+    BENCH_LOG("TOTAL Peak (search):    WS %.2f MB | Private %.2f MB\n", peak_ui_ws / 1024.0, peak_ui_priv / 1024.0);
+    BENCH_LOG("TOTAL After Search:     WS %.2f MB | Private %.2f MB\n", ws_after / 1024.0, priv_after / 1024.0);
     BENCH_LOG("Matches array RAM:      %.2f KB (%d x 20 bytes)\n", (matches * 20.0) / 1024.0, matches);
     BENCH_LOG("Viewport array RAM:     %.2f KB (%d x 12 bytes)\n", (page_count * 12.0) / 1024.0, page_count);
 
@@ -2052,12 +2424,6 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPWSTR lpCmdLi
 
     int argc = 0;
     wchar_t **argv = CommandLineToArgvW(GetCommandLineW(), &argc);
-
-    if (argv && argc >= 2 && wcscmp(argv[1], L"--search-worker") == 0) {
-        int code = run_search_worker(argc, argv);
-        LocalFree(argv);
-        return code;
-    }
 
     if (argv && argc >= 4 && wcscmp(argv[1], L"--bench") == 0) {
         const wchar_t *out_file = argc >= 5 ? argv[4] : NULL;
@@ -2123,6 +2489,10 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPWSTR lpCmdLi
             if (alt && msg.wParam == VK_LEFT && has_doc(&app))  { navigate_jump_history(&app, true); continue; }
             if (alt && msg.wParam == VK_RIGHT && has_doc(&app)) { navigate_jump_history(&app, false); continue; }
 
+            if (ctrl && shift && msg.wParam == 'A' && has_doc(&app)) {
+                mark_current_page_as_appendix(&app);
+                continue;
+            }
             if (ctrl && !alt) {
                 if (msg.wParam == 'O') { prompt_open_pdf(&app); continue; }
                 if (msg.wParam == 'W' && app.tabs.active_index >= 0) { close_tab(&app, app.tabs.active_index); continue; }

@@ -4,6 +4,11 @@ struct SearchClient {
     HWND notify_hwnd;
     CRITICAL_SECTION cs;
 
+    PdfEngineState *eng;
+    wchar_t query_w[256];
+    int32_t start_page;
+    bool match_case;
+
     SearchMatch *matches;
     int32_t match_count;
     int32_t match_cap;
@@ -14,107 +19,151 @@ struct SearchClient {
     double start_ms;
     double first_match_ms;
     double total_ms;
-    size_t peak_worker_ws_kb;
-    size_t peak_worker_priv_kb;
 
-    HANDLE pipe_read;
-    HANDLE proc_handle;
     HANDLE thread_handle;
 };
 
-static bool read_all(HANDLE h, void *buf, DWORD bytes) {
-    uint8_t *p = (uint8_t *)buf;
-    while (bytes > 0) {
-        DWORD got = 0;
-        if (!ReadFile(h, p, bytes, &got, NULL) || got == 0)
-            return false;
-        p += got;
-        bytes -= got;
+static size_t build_normalized_query(const wchar_t *query_w, bool match_case, uint32_t **out_q) {
+    size_t wlen = wcslen(query_w);
+    uint32_t *q = (uint32_t *)malloc((wlen + 1) * sizeof(uint32_t));
+    if (!q) return 0;
+
+    size_t qlen = 0;
+    bool last_space = true;
+    for (size_t i = 0; i < wlen; i++) {
+        uint32_t cp = (uint32_t)query_w[i];
+        if (cp >= 0xD800 && cp <= 0xDBFF && i + 1 < wlen) {
+            uint32_t lo = (uint32_t)query_w[i + 1];
+            if (lo >= 0xDC00 && lo <= 0xDFFF) {
+                cp = 0x10000 + (((cp - 0xD800) << 10) | (lo - 0xDC00));
+                i++;
+            }
+        }
+        if (cp == 0 || cp == 0x00AD) continue;
+        if (niro_is_space(cp)) {
+            if (!last_space) { q[qlen++] = ' '; last_space = true; }
+            continue;
+        }
+        last_space = false;
+        q[qlen++] = niro_normalize_char(cp, match_case);
     }
-    return true;
+    while (qlen > 0 && q[qlen - 1] == ' ') qlen--;
+    *out_q = q;
+    return qlen;
 }
 
-static DWORD WINAPI search_reader_thread(LPVOID param) {
+static void push_match(SearchClient *sc, SearchMatch m, bool *notified_first, DWORD *last_notify_tick, int32_t page_done) {
+    EnterCriticalSection(&sc->cs);
+    if (sc->match_count >= sc->match_cap) {
+        int32_t ncap = sc->match_cap ? sc->match_cap * 2 : 256;
+        SearchMatch *nm = (SearchMatch *)realloc(sc->matches, (size_t)ncap * sizeof(SearchMatch));
+        if (nm) {
+            sc->matches = nm;
+            sc->match_cap = ncap;
+        }
+    }
+    if (sc->match_count < sc->match_cap) {
+        sc->matches[sc->match_count++] = m;
+    }
+    if (sc->first_match_ms < 0.0) {
+        sc->first_match_ms = niro_now_ms() - sc->start_ms;
+    }
+    LeaveCriticalSection(&sc->cs);
+
+    DWORD now = GetTickCount();
+    if (!*notified_first || (now - *last_notify_tick) >= 120) {
+        *notified_first = true;
+        *last_notify_tick = now;
+        if (sc->notify_hwnd)
+            PostMessageW(sc->notify_hwnd, WM_APP_SEARCH_PROGRESS, (WPARAM)page_done, 0);
+    }
+}
+
+static DWORD WINAPI search_thread_proc(LPVOID param) {
     SearchClient *sc = (SearchClient *)param;
-    HANDLE pipe_r = sc->pipe_read;
-    HANDLE proc = sc->proc_handle;
+    PdfEngineState *eng = sc->eng;
+    int32_t page_count = pdf_engine_page_count(eng);
+    if (!eng || page_count <= 0) {
+        InterlockedExchange(&sc->running, 0);
+        if (sc->notify_hwnd) PostMessageW(sc->notify_hwnd, WM_APP_SEARCH_DONE, 0, 0);
+        return 0;
+    }
+
+    uint32_t *qnorm = NULL;
+    size_t qlen = build_normalized_query(sc->query_w, sc->match_case, &qnorm);
+    if (qlen == 0) {
+        free(qnorm);
+        InterlockedExchange(&sc->running, 0);
+        if (sc->notify_hwnd) PostMessageW(sc->notify_hwnd, WM_APP_SEARCH_DONE, 0, 0);
+        return 0;
+    }
+
+    int32_t start_page = sc->start_page;
+    if (start_page < 0 || start_page >= page_count) start_page = 0;
+
+    PdfSearchTextBuf buf = {0};
     bool notified_first = false;
     DWORD last_notify_tick = GetTickCount();
 
-    SearchMatch tmp[64];
-    SearchIpcPacketHeader hdr;
+    for (int32_t step = 0; step < page_count; step++) {
+        if (InterlockedCompareExchange(&sc->cancel_flag, 0, 0))
+            break;
 
-    while (!InterlockedCompareExchange(&sc->cancel_flag, 0, 0)) {
-        if (proc) {
-            size_t ws = 0, priv = 0;
-            if (niro_get_process_memory_by_handle_kb(proc, &ws, &priv)) {
-                EnterCriticalSection(&sc->cs);
-                if (ws > sc->peak_worker_ws_kb) sc->peak_worker_ws_kb = ws;
-                if (priv > sc->peak_worker_priv_kb) sc->peak_worker_priv_kb = priv;
-                LeaveCriticalSection(&sc->cs);
+        int32_t pidx = (start_page + step) % page_count;
+        bool purge_after = (((step + 1) % NIRO_SEARCH_PURGE_PAGES) == 0);
+
+        if (!pdf_engine_extract_page_search_text(eng, pidx, sc->match_case, purge_after, &buf))
+            continue;
+
+        if (buf.len >= qlen) {
+            size_t limit = buf.len - qlen;
+            uint32_t q0 = qnorm[0];
+            for (size_t i = 0; i <= limit; ) {
+                if (buf.chars[i].norm_cp != q0) {
+                    i++;
+                    continue;
+                }
+                bool hit = true;
+                for (size_t j = 1; j < qlen; j++) {
+                    if (buf.chars[i + j].norm_cp != qnorm[j]) { hit = false; break; }
+                }
+                if (!hit) { i++; continue; }
+
+                /* Merge consecutive glyph boxes on the same baseline */
+                PdfPageChar first_c = buf.chars[i];
+                float x0 = first_c.x0, y0 = first_c.y0, x1 = first_c.x1, y1 = first_c.y1;
+                for (size_t j = 1; j < qlen; j++) {
+                    PdfPageChar cc = buf.chars[i + j];
+                    if (cc.x1 <= cc.x0 && cc.y1 <= cc.y0) continue;
+                    if (fabsf(cc.y0 - y0) > (y1 - y0) * 0.8f && (x1 > x0)) {
+                        SearchMatch m = { pidx, x0, y0, x1, y1 };
+                        push_match(sc, m, &notified_first, &last_notify_tick, step + 1);
+                        x0 = cc.x0; y0 = cc.y0; x1 = cc.x1; y1 = cc.y1;
+                    } else {
+                        if (cc.x0 < x0) x0 = cc.x0;
+                        if (cc.y0 < y0) y0 = cc.y0;
+                        if (cc.x1 > x1) x1 = cc.x1;
+                        if (cc.y1 > y1) y1 = cc.y1;
+                    }
+                }
+                SearchMatch m = { pidx, x0, y0, x1, y1 };
+                push_match(sc, m, &notified_first, &last_notify_tick, step + 1);
+                i += qlen;
             }
         }
 
-        if (!read_all(pipe_r, &hdr, sizeof(hdr)))
-            break;
-        if (hdr.magic != NIRO_IPC_MAGIC)
-            break;
-
-        if (hdr.type == SEARCH_PKT_MATCHES && hdr.count > 0 && hdr.count <= 64) {
-            if (!read_all(pipe_r, tmp, hdr.count * (DWORD)sizeof(SearchMatch)))
-                break;
-
-            EnterCriticalSection(&sc->cs);
-            if (sc->match_count + (int32_t)hdr.count > sc->match_cap) {
-                int32_t ncap = sc->match_cap ? sc->match_cap * 2 : 256;
-                while (ncap < sc->match_count + (int32_t)hdr.count) ncap *= 2;
-                SearchMatch *nm = (SearchMatch *)realloc(sc->matches, (size_t)ncap * sizeof(SearchMatch));
-                if (nm) {
-                    sc->matches = nm;
-                    sc->match_cap = ncap;
-                }
-            }
-            if (sc->match_count + (int32_t)hdr.count <= sc->match_cap) {
-                memcpy(&sc->matches[sc->match_count], tmp, hdr.count * sizeof(SearchMatch));
-                sc->match_count += (int32_t)hdr.count;
-            }
-            if (sc->first_match_ms < 0.0) {
-                sc->first_match_ms = niro_now_ms() - sc->start_ms;
-            }
-            LeaveCriticalSection(&sc->cs);
-
-            InterlockedExchange(&sc->pages_done, (LONG)hdr.page_done);
-
-            DWORD now = GetTickCount();
-            if (!notified_first || (now - last_notify_tick) >= 120) {
-                notified_first = true;
-                last_notify_tick = now;
-                if (sc->notify_hwnd)
-                    PostMessageW(sc->notify_hwnd, WM_APP_SEARCH_PROGRESS, (WPARAM)hdr.page_done, 0);
-            }
-        } else if (hdr.type == SEARCH_PKT_PROGRESS) {
-            InterlockedExchange(&sc->pages_done, (LONG)hdr.page_done);
-            DWORD now = GetTickCount();
-            if ((now - last_notify_tick) >= 180) {
-                last_notify_tick = now;
-                if (sc->notify_hwnd)
-                    PostMessageW(sc->notify_hwnd, WM_APP_SEARCH_PROGRESS, (WPARAM)hdr.page_done, 0);
-            }
-        } else if (hdr.type == SEARCH_PKT_DONE || hdr.type == SEARCH_PKT_ERROR) {
-            InterlockedExchange(&sc->pages_done, (LONG)hdr.page_done);
-            break;
+        InterlockedExchange(&sc->pages_done, (LONG)(step + 1));
+        DWORD now = GetTickCount();
+        if (sc->notify_hwnd && (now - last_notify_tick) >= 180) {
+            last_notify_tick = now;
+            PostMessageW(sc->notify_hwnd, WM_APP_SEARCH_PROGRESS, (WPARAM)(step + 1), 0);
         }
     }
 
-    if (proc) {
-        size_t ws = 0, priv = 0;
-        if (niro_get_process_memory_by_handle_kb(proc, &ws, &priv)) {
-            EnterCriticalSection(&sc->cs);
-            if (ws > sc->peak_worker_ws_kb) sc->peak_worker_ws_kb = ws;
-            if (priv > sc->peak_worker_priv_kb) sc->peak_worker_priv_kb = priv;
-            LeaveCriticalSection(&sc->cs);
-        }
-        WaitForSingleObject(proc, 1000);
+    free(buf.chars);
+    free(qnorm);
+    if (!InterlockedCompareExchange(&sc->cancel_flag, 0, 0)) {
+        pdf_engine_trim_memory(eng);
     }
 
     EnterCriticalSection(&sc->cs);
@@ -148,22 +197,10 @@ void search_client_destroy(SearchClient *sc) {
 void search_client_cancel(SearchClient *sc) {
     if (!sc) return;
     InterlockedExchange(&sc->cancel_flag, 1);
-
-    if (sc->proc_handle) {
-        TerminateProcess(sc->proc_handle, 0);
-    }
-    if (sc->pipe_read) {
-        CloseHandle(sc->pipe_read);
-        sc->pipe_read = NULL;
-    }
     if (sc->thread_handle) {
-        WaitForSingleObject(sc->thread_handle, 2000);
+        WaitForSingleObject(sc->thread_handle, INFINITE);
         CloseHandle(sc->thread_handle);
         sc->thread_handle = NULL;
-    }
-    if (sc->proc_handle) {
-        CloseHandle(sc->proc_handle);
-        sc->proc_handle = NULL;
     }
     InterlockedExchange(&sc->running, 0);
 }
@@ -175,8 +212,6 @@ void search_client_clear(SearchClient *sc) {
     sc->match_count = 0;
     sc->first_match_ms = -1.0;
     sc->total_ms = 0.0;
-    sc->peak_worker_ws_kb = 0;
-    sc->peak_worker_priv_kb = 0;
     LeaveCriticalSection(&sc->cs);
     InterlockedExchange(&sc->pages_done, 0);
 }
@@ -186,101 +221,35 @@ void search_client_wait(SearchClient *sc) {
     WaitForSingleObject(sc->thread_handle, INFINITE);
     CloseHandle(sc->thread_handle);
     sc->thread_handle = NULL;
-    if (sc->pipe_read) {
-        CloseHandle(sc->pipe_read);
-        sc->pipe_read = NULL;
-    }
-    if (sc->proc_handle) {
-        CloseHandle(sc->proc_handle);
-        sc->proc_handle = NULL;
-    }
 }
 
 bool search_client_start(
     SearchClient *sc,
-    const wchar_t *pdf_path,
+    PdfEngineState *eng,
     const wchar_t *query_w,
     int32_t start_page,
     bool match_case)
 {
-    if (!sc || !pdf_path || !*pdf_path || !query_w || !*query_w)
+    if (!sc || !eng || !pdf_engine_is_open(eng) || !query_w || !*query_w)
         return false;
 
     search_client_clear(sc);
 
-    char *q_u8 = niro_wide_to_utf8(query_w);
-    wchar_t *q_hex = q_u8 ? niro_hex_encode_utf8(q_u8) : NULL;
-    free(q_u8);
-    if (!q_hex) return false;
-
-    wchar_t exe_path[MAX_PATH];
-    GetModuleFileNameW(NULL, exe_path, MAX_PATH);
-
-    size_t cmd_cap = wcslen(exe_path) + wcslen(pdf_path) + wcslen(q_hex) + 128;
-    wchar_t *cmd = (wchar_t *)malloc(cmd_cap * sizeof(wchar_t));
-    if (!cmd) { free(q_hex); return false; }
-
-    swprintf(cmd, cmd_cap, L"\"%s\" --search-worker \"%s\" %s %d %d",
-             exe_path, pdf_path, q_hex, (int)start_page, match_case ? 1 : 0);
-    free(q_hex);
-
-    SECURITY_ATTRIBUTES sa;
-    sa.nLength = sizeof(sa);
-    sa.bInheritHandle = TRUE;
-    sa.lpSecurityDescriptor = NULL;
-
-    HANDLE pipe_r = NULL, pipe_w = NULL;
-    if (!CreatePipe(&pipe_r, &pipe_w, &sa, 64 * 1024)) {
-        free(cmd);
-        return false;
-    }
-    SetHandleInformation(pipe_r, HANDLE_FLAG_INHERIT, 0);
-
-    STARTUPINFOW si;
-    memset(&si, 0, sizeof(si));
-    si.cb = sizeof(si);
-    si.dwFlags = STARTF_USESTDHANDLES;
-    si.hStdOutput = pipe_w;
-    si.hStdError = GetStdHandle(STD_ERROR_HANDLE);
-    si.hStdInput = NULL;
-
-    PROCESS_INFORMATION pi;
-    memset(&pi, 0, sizeof(pi));
-
-    BOOL ok = CreateProcessW(
-        exe_path,
-        cmd,
-        NULL,
-        NULL,
-        TRUE,
-        CREATE_NO_WINDOW | BELOW_NORMAL_PRIORITY_CLASS,
-        NULL,
-        NULL,
-        &si,
-        &pi);
-
-    free(cmd);
-    CloseHandle(pipe_w);
-
-    if (!ok) {
-        CloseHandle(pipe_r);
-        return false;
-    }
-
-    CloseHandle(pi.hThread);
-
-    InterlockedExchange(&sc->cancel_flag, 0);
-    InterlockedExchange(&sc->running, 1);
-    sc->pipe_read = pipe_r;
-    sc->proc_handle = pi.hProcess;
+    sc->eng = eng;
+    wcsncpy_s(sc->query_w, 256, query_w, _TRUNCATE);
+    sc->start_page = start_page;
+    sc->match_case = match_case;
     sc->start_ms = niro_now_ms();
     sc->first_match_ms = -1.0;
+    InterlockedExchange(&sc->cancel_flag, 0);
+    InterlockedExchange(&sc->running, 1);
 
-    sc->thread_handle = CreateThread(NULL, 64 * 1024, search_reader_thread, sc, 0, NULL);
+    sc->thread_handle = CreateThread(NULL, 128 * 1024, search_thread_proc, sc, 0, NULL);
     if (!sc->thread_handle) {
-        search_client_cancel(sc);
+        InterlockedExchange(&sc->running, 0);
         return false;
     }
+    SetThreadPriority(sc->thread_handle, THREAD_PRIORITY_BELOW_NORMAL);
     return true;
 }
 
@@ -302,14 +271,6 @@ double search_client_first_match_ms(const SearchClient *sc) {
 
 double search_client_total_ms(const SearchClient *sc) {
     return sc ? sc->total_ms : 0.0;
-}
-
-void search_client_peak_worker_mem_kb(const SearchClient *sc, size_t *peak_ws_kb, size_t *peak_priv_kb) {
-    if (!sc) return;
-    EnterCriticalSection((CRITICAL_SECTION *)&sc->cs);
-    if (peak_ws_kb) *peak_ws_kb = sc->peak_worker_ws_kb;
-    if (peak_priv_kb) *peak_priv_kb = sc->peak_worker_priv_kb;
-    LeaveCriticalSection((CRITICAL_SECTION *)&sc->cs);
 }
 
 const SearchMatch *search_client_lock_matches(SearchClient *sc, int32_t *out_count) {

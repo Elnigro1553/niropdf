@@ -27,10 +27,8 @@
 #define NIRO_APP_NAME L"NiroPDF"
 #define NIRO_PAGE_GAP_PTS 12.0f
 #define NIRO_BAND_HEIGHT 64
-#define NIRO_MUPDF_STORE_BYTES  (1024u * 1024u) /* 1 MB hard store limit (UI) */
-#define NIRO_WORKER_STORE_BYTES (512u * 1024u)  /* 512 KB hard store limit (worker) */
-#define NIRO_SEARCH_RECYCLE_PAGES 128
-#define NIRO_SEARCH_EMPTY_STORE_PAGES 16
+#define NIRO_MUPDF_STORE_BYTES  (1024u * 1024u) /* 1 MB hard store limit */
+#define NIRO_SEARCH_PURGE_PAGES 32
 
 typedef struct NiroMuHeap {
     HANDLE heap;
@@ -362,8 +360,5 @@ static inline COLORREF niro_theme_viewport_bg(ReadingTheme t) {
 static inline COLORREF niro_theme_page_border(ReadingTheme t) {
     return niro_get_palette(t).page_border;
 }
-
-/* Search worker entry point (implemented in search_worker.c) */
-int run_search_worker(int argc, wchar_t **argv);
 
 #endif /* NIRO_COMMON_H */

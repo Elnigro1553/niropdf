@@ -12,6 +12,17 @@ typedef struct PdfTextSelection {
     int32_t char_count;
 } PdfTextSelection;
 
+typedef struct PdfPageChar {
+    uint32_t norm_cp;
+    float x0, y0, x1, y1;
+} PdfPageChar;
+
+typedef struct PdfSearchTextBuf {
+    PdfPageChar *chars;
+    size_t len;
+    size_t cap;
+} PdfSearchTextBuf;
+
 PdfEngineState *pdf_engine_create(size_t store_limit_bytes);
 void pdf_engine_destroy(PdfEngineState *eng);
 
@@ -45,6 +56,20 @@ void pdf_engine_paint_single_page(
     int32_t active_match_index,
     const PdfTextSelection *selection);
 
+/* Simplified single-page render for secondary floating windows (AppendixWindow) sharing the same engine */
+void pdf_engine_render_page_to_hdc(
+    PdfEngineState *eng,
+    HDC hdc_dest,
+    int dest_y_offset,
+    int view_w,
+    int view_h,
+    int32_t page_index,
+    int32_t rot_steps,
+    double scroll_x_px,
+    double scroll_y_px,
+    double px_per_pt,
+    ReadingTheme theme);
+
 /* Continuous vertical scroll mode */
 void pdf_engine_paint_viewport(
     PdfEngineState *eng,
@@ -62,6 +87,14 @@ void pdf_engine_paint_viewport(
     int32_t match_count,
     int32_t active_match_index,
     const PdfTextSelection *selection);
+
+/* Low-priority, reusable-buffer single-page text extraction for in-process search */
+bool pdf_engine_extract_page_search_text(
+    PdfEngineState *eng,
+    int32_t page_index,
+    bool match_case,
+    bool purge_after,
+    PdfSearchTextBuf *buf);
 
 /* On-demand thumbnail bitmap for virtualized sidebar (caller owns DeleteObject) */
 HBITMAP pdf_engine_render_thumbnail(

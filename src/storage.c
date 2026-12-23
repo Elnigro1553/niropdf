@@ -1,5 +1,4 @@
 #include "storage.h"
-#include <shlobj.h>
 
 static bool get_store_dir(wchar_t *out_dir, size_t cap) {
     wchar_t base[MAX_PATH];
@@ -14,7 +13,7 @@ static char *read_file_utf8(const wchar_t *path_w, size_t *out_len) {
     HANDLE h = CreateFileW(path_w, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
     if (h == INVALID_HANDLE_VALUE) return NULL;
     LARGE_INTEGER sz;
-    if (!GetFileSizeEx(h, &sz) || sz.QuadPart <= 0 || sz.QuadPart > (1024 * 1024)) {
+    if (!GetFileSizeEx(h, &sz) || sz.QuadPart <= 0 || sz.QuadPart > (2 * 1024 * 1024)) {
         CloseHandle(h);
         return NULL;
     }
@@ -44,7 +43,7 @@ static const char *skip_ws(const char *p) {
 }
 
 static bool json_find_key_in_object(const char *obj_start, const char *obj_end, const char *key, const char **out_val) {
-    char pat[64];
+    char pat[128];
     snprintf(pat, sizeof(pat), "\"%s\"", key);
     size_t klen = strlen(pat);
     const char *p = obj_start;
@@ -74,13 +73,16 @@ static bool json_parse_string(const char *p, char *out, size_t cap) {
             else if (e == 'r') c = '\r';
             else if (e == 't') c = '\t';
             else if (e == 'u') {
-                /* Skip \uXXXX conservatively into ASCII if <128 */
                 unsigned int code = 0;
                 if (sscanf(p, "%4x", &code) == 1) {
                     p += 4;
                     if (code < 0x80) c = (char)code;
                     else if (code < 0x800 && len + 2 < cap) {
                         out[len++] = (char)(0xC0 | (code >> 6));
+                        c = (char)(0x80 | (code & 0x3F));
+                    } else if (len + 3 < cap) {
+                        out[len++] = (char)(0xE0 | (code >> 12));
+                        out[len++] = (char)(0x80 | ((code >> 6) & 0x3F));
                         c = (char)(0x80 | (code & 0x3F));
                     } else {
                         c = '?';
@@ -96,7 +98,7 @@ static bool json_parse_string(const char *p, char *out, size_t cap) {
 
 static void json_append_escaped(char *dst, size_t cap, size_t *pos, const char *s) {
     if (*pos + 1 < cap) dst[(*pos)++] = '"';
-    for (; *s; s++) {
+    for (; s && *s; s++) {
         unsigned char c = (unsigned char)*s;
         if (c == '\\' || c == '"') {
             if (*pos + 2 < cap) { dst[(*pos)++] = '\\'; dst[(*pos)++] = (char)c; }
@@ -114,9 +116,11 @@ static void json_append_escaped(char *dst, size_t cap, size_t *pos, const char *
     dst[*pos] = '\0';
 }
 
+/* --- Settings --- */
+
 void storage_load_settings(AppSettings *out) {
     out->theme = THEME_LIGHT;
-    out->view_mode = VIEW_SINGLE_PAGE; /* Always default to single-page */
+    out->view_mode = VIEW_SINGLE_PAGE;
 
     wchar_t dir[MAX_PATH], path[MAX_PATH];
     if (!get_store_dir(dir, MAX_PATH)) return;
@@ -151,6 +155,8 @@ void storage_save_settings(const AppSettings *settings) {
         (int)settings->theme, (int)settings->view_mode);
     if (n > 0) write_file_utf8(path, buf, (size_t)n);
 }
+
+/* --- History --- */
 
 int32_t storage_load_history(HistoryEntry *out_entries, int32_t max_entries) {
     if (!out_entries || max_entries <= 0) return 0;
@@ -282,4 +288,302 @@ void storage_upsert_history(const HistoryEntry *entry) {
 
 void storage_clear_history(void) {
     save_history_array(NULL, 0);
+}
+
+/* --- Appendices (dictionary JSON preserving other documents) --- */
+
+typedef struct AppDocBucket {
+    wchar_t file_path[MAX_PATH * 2];
+    AppendixEntry entries[NIRO_MAX_APPENDICES];
+    int32_t count;
+} AppDocBucket;
+
+static int32_t load_all_appendix_buckets(AppDocBucket *buckets, int32_t max_buckets) {
+    wchar_t dir[MAX_PATH], path[MAX_PATH];
+    if (!get_store_dir(dir, MAX_PATH)) return 0;
+    swprintf(path, MAX_PATH, L"%s\\appendices.json", dir);
+
+    size_t len = 0;
+    char *json = read_file_utf8(path, &len);
+    if (!json) return 0;
+
+    int32_t bcount = 0;
+    const char *p = skip_ws(json);
+    if (*p != '{') { free(json); return 0; }
+    p++;
+
+    while (*p && bcount < max_buckets) {
+        p = skip_ws(p);
+        if (*p == '}') break;
+        if (*p == ',') { p++; continue; }
+        if (*p != '"') break;
+
+        char key_u8[MAX_PATH * 3];
+        if (!json_parse_string(p, key_u8, sizeof(key_u8))) break;
+        /* Advance past closing quote */
+        p++;
+        while (*p && *p != '"') { if (*p == '\\' && *(p + 1)) p += 2; else p++; }
+        if (*p == '"') p++;
+        p = skip_ws(p);
+        if (*p != ':') break;
+        p = skip_ws(p + 1);
+        if (*p != '[') break;
+        const char *arr_end = strchr(p, ']');
+        if (!arr_end) break;
+
+        AppDocBucket *b = &buckets[bcount];
+        memset(b, 0, sizeof(*b));
+        wchar_t *kw = niro_utf8_to_wide(key_u8);
+        if (kw) { wcsncpy_s(b->file_path, MAX_PATH * 2, kw, _TRUNCATE); free(kw); }
+
+        const char *ap = p + 1;
+        while (ap < arr_end && b->count < NIRO_MAX_APPENDICES) {
+            const char *os = strchr(ap, '{');
+            if (!os || os >= arr_end) break;
+            const char *oe = strchr(os + 1, '}');
+            if (!oe || oe >= arr_end) break;
+
+            AppendixEntry ae;
+            memset(&ae, 0, sizeof(ae));
+            const char *v = NULL;
+            if (json_find_key_in_object(os, oe, "Name", &v)) {
+                char nu8[384];
+                if (json_parse_string(v, nu8, sizeof(nu8))) {
+                    wchar_t *nw = niro_utf8_to_wide(nu8);
+                    if (nw) { wcsncpy_s(ae.name, 128, nw, _TRUNCATE); free(nw); }
+                }
+            }
+            if (json_find_key_in_object(os, oe, "StartPageIndex", &v)) {
+                ae.start_page_index = (int32_t)atoi(v);
+            }
+            if (ae.name[0]) b->entries[b->count++] = ae;
+            ap = oe + 1;
+        }
+        if (b->file_path[0] && b->count > 0) bcount++;
+        p = arr_end + 1;
+    }
+
+    free(json);
+    return bcount;
+}
+
+int32_t storage_load_appendices(const wchar_t *file_path, AppendixEntry *out_entries, int32_t max_entries) {
+    if (!file_path || !out_entries || max_entries <= 0) return 0;
+    AppDocBucket *buckets = (AppDocBucket *)calloc(32, sizeof(AppDocBucket));
+    if (!buckets) return 0;
+    int32_t nb = load_all_appendix_buckets(buckets, 32);
+    int32_t found = 0;
+    for (int32_t i = 0; i < nb; i++) {
+        if (_wcsicmp(buckets[i].file_path, file_path) == 0) {
+            found = buckets[i].count;
+            if (found > max_entries) found = max_entries;
+            memcpy(out_entries, buckets[i].entries, (size_t)found * sizeof(AppendixEntry));
+            break;
+        }
+    }
+    free(buckets);
+    return found;
+}
+
+void storage_save_appendices(const wchar_t *file_path, const AppendixEntry *entries, int32_t count) {
+    if (!file_path) return;
+    wchar_t dir[MAX_PATH], path[MAX_PATH];
+    if (!get_store_dir(dir, MAX_PATH)) return;
+    swprintf(path, MAX_PATH, L"%s\\appendices.json", dir);
+
+    AppDocBucket *buckets = (AppDocBucket *)calloc(33, sizeof(AppDocBucket));
+    if (!buckets) return;
+    int32_t nb = load_all_appendix_buckets(buckets, 32);
+
+    int32_t match = -1;
+    for (int32_t i = 0; i < nb; i++) {
+        if (_wcsicmp(buckets[i].file_path, file_path) == 0) { match = i; break; }
+    }
+    if (count <= 0) {
+        if (match >= 0) {
+            for (int32_t i = match; i + 1 < nb; i++) buckets[i] = buckets[i + 1];
+            nb--;
+        }
+    } else {
+        if (match < 0) match = nb++;
+        wcsncpy_s(buckets[match].file_path, MAX_PATH * 2, file_path, _TRUNCATE);
+        int32_t c = count > NIRO_MAX_APPENDICES ? NIRO_MAX_APPENDICES : count;
+        memcpy(buckets[match].entries, entries, (size_t)c * sizeof(AppendixEntry));
+        buckets[match].count = c;
+    }
+
+    size_t cap = (size_t)(nb + 1) * 4096 + 128;
+    char *buf = (char *)malloc(cap);
+    if (!buf) { free(buckets); return; }
+    size_t pos = 0;
+    pos += (size_t)snprintf(buf + pos, cap - pos, "{\r\n");
+
+    for (int32_t i = 0; i < nb; i++) {
+        char *fp_u8 = niro_wide_to_utf8(buckets[i].file_path);
+        if (!fp_u8) continue;
+        pos += (size_t)snprintf(buf + pos, cap - pos, "  ");
+        json_append_escaped(buf, cap, &pos, fp_u8);
+        free(fp_u8);
+        pos += (size_t)snprintf(buf + pos, cap - pos, ": [\r\n");
+        for (int32_t j = 0; j < buckets[i].count; j++) {
+            char *nu8 = niro_wide_to_utf8(buckets[i].entries[j].name);
+            pos += (size_t)snprintf(buf + pos, cap - pos, "    {\r\n      \"Name\": ");
+            json_append_escaped(buf, cap, &pos, nu8 ? nu8 : "");
+            free(nu8);
+            pos += (size_t)snprintf(buf + pos, cap - pos, ",\r\n      \"StartPageIndex\": %d\r\n    }%s\r\n",
+                                    (int)buckets[i].entries[j].start_page_index,
+                                    (j + 1 < buckets[i].count) ? "," : "");
+        }
+        pos += (size_t)snprintf(buf + pos, cap - pos, "  ]%s\r\n", (i + 1 < nb) ? "," : "");
+    }
+    pos += (size_t)snprintf(buf + pos, cap - pos, "}\r\n");
+    write_file_utf8(path, buf, pos);
+    free(buf);
+    free(buckets);
+}
+
+/* --- Reading Sessions --- */
+
+void storage_today_key(char out[16]) {
+    SYSTEMTIME st;
+    GetLocalTime(&st);
+    snprintf(out, 16, "%04d-%02d-%02d", st.wYear, st.wMonth, st.wDay);
+}
+
+void session_generate_id(char out[40]) {
+    LARGE_INTEGER li;
+    QueryPerformanceCounter(&li);
+    snprintf(out, 40, "s%llx%lx", (unsigned long long)li.QuadPart, (unsigned long)GetTickCount());
+}
+
+int32_t session_effective_today_sec(const ReadingSessionPlan *s) {
+    if (!s) return 0;
+    char today[16];
+    storage_today_key(today);
+    return (strcmp(s->last_active_date, today) == 0) ? s->today_seconds : 0;
+}
+
+void session_add_second(ReadingSessionPlan *s) {
+    if (!s) return;
+    char today[16];
+    storage_today_key(today);
+    if (strcmp(s->last_active_date, today) != 0) {
+        strncpy_s(s->last_active_date, sizeof(s->last_active_date), today, _TRUNCATE);
+        s->today_seconds = 0;
+    }
+    s->today_seconds++;
+    s->total_seconds++;
+}
+
+void session_format_duration(int32_t total_sec, wchar_t *out, size_t cap) {
+    if (total_sec < 0) total_sec = 0;
+    int32_t h = total_sec / 3600;
+    int32_t m = (total_sec % 3600) / 60;
+    int32_t s = total_sec % 60;
+    if (h > 0) swprintf(out, cap, L"%d:%02d:%02d", h, m, s);
+    else swprintf(out, cap, L"%02d:%02d", m, s);
+}
+
+void session_format_target(int32_t target_min, wchar_t *out, size_t cap) {
+    if (target_min < 60) {
+        swprintf(out, cap, L"%d min", target_min);
+    } else {
+        int32_t h = target_min / 60;
+        int32_t m = target_min % 60;
+        if (m == 0) swprintf(out, cap, L"%d h", h);
+        else swprintf(out, cap, L"%d h %d min", h, m);
+    }
+}
+
+int32_t storage_load_sessions(ReadingSessionPlan *out_entries, int32_t max_entries) {
+    if (!out_entries || max_entries <= 0) return 0;
+    wchar_t dir[MAX_PATH], path[MAX_PATH];
+    if (!get_store_dir(dir, MAX_PATH)) return 0;
+    swprintf(path, MAX_PATH, L"%s\\sessions.json", dir);
+
+    size_t len = 0;
+    char *json = read_file_utf8(path, &len);
+    if (!json) return 0;
+
+    int32_t count = 0;
+    const char *p = json;
+    const char *end = json + len;
+    while (p < end && count < max_entries) {
+        const char *os = strchr(p, '{');
+        if (!os) break;
+        const char *oe = strchr(os + 1, '}');
+        if (!oe) break;
+
+        ReadingSessionPlan s;
+        memset(&s, 0, sizeof(s));
+        s.target_minutes = 30;
+        const char *v = NULL;
+
+        if (json_find_key_in_object(os, oe, "Id", &v)) json_parse_string(v, s.id, sizeof(s.id));
+        if (json_find_key_in_object(os, oe, "Name", &v)) {
+            char nu8[384];
+            if (json_parse_string(v, nu8, sizeof(nu8))) {
+                wchar_t *nw = niro_utf8_to_wide(nu8);
+                if (nw) { wcsncpy_s(s.name, 128, nw, _TRUNCATE); free(nw); }
+            }
+        }
+        if (json_find_key_in_object(os, oe, "FilePath", &v) && *v == '"') {
+            char fp_u8[MAX_PATH * 3];
+            if (json_parse_string(v, fp_u8, sizeof(fp_u8))) {
+                wchar_t *fp_w = niro_utf8_to_wide(fp_u8);
+                if (fp_w) { wcsncpy_s(s.file_path, MAX_PATH * 2, fp_w, _TRUNCATE); free(fp_w); }
+            }
+        }
+        if (json_find_key_in_object(os, oe, "TargetMinutes", &v)) s.target_minutes = (int32_t)atoi(v);
+        if (json_find_key_in_object(os, oe, "LastActiveDateKey", &v)) json_parse_string(v, s.last_active_date, sizeof(s.last_active_date));
+        if (json_find_key_in_object(os, oe, "TodaySeconds", &v)) s.today_seconds = (int32_t)atoi(v);
+        if (json_find_key_in_object(os, oe, "TotalSeconds", &v)) s.total_seconds = (int32_t)atoi(v);
+
+        if (s.target_minutes < 1) s.target_minutes = 1;
+        if (s.target_minutes > 1440) s.target_minutes = 1440;
+        if (!s.id[0]) session_generate_id(s.id);
+        if (s.name[0]) out_entries[count++] = s;
+        p = oe + 1;
+    }
+    free(json);
+    return count;
+}
+
+void storage_save_sessions(const ReadingSessionPlan *entries, int32_t count) {
+    wchar_t dir[MAX_PATH], path[MAX_PATH];
+    if (!get_store_dir(dir, MAX_PATH)) return;
+    swprintf(path, MAX_PATH, L"%s\\sessions.json", dir);
+
+    size_t cap = (size_t)(count + 1) * 1024 + 64;
+    char *buf = (char *)malloc(cap);
+    if (!buf) return;
+    size_t pos = 0;
+    pos += (size_t)snprintf(buf + pos, cap - pos, "[\r\n");
+
+    for (int32_t i = 0; i < count; i++) {
+        char *nu8 = niro_wide_to_utf8(entries[i].name);
+        char *fp_u8 = entries[i].file_path[0] ? niro_wide_to_utf8(entries[i].file_path) : NULL;
+        pos += (size_t)snprintf(buf + pos, cap - pos, "  {\r\n    \"Id\": ");
+        json_append_escaped(buf, cap, &pos, entries[i].id);
+        pos += (size_t)snprintf(buf + pos, cap - pos, ",\r\n    \"Name\": ");
+        json_append_escaped(buf, cap, &pos, nu8 ? nu8 : "");
+        pos += (size_t)snprintf(buf + pos, cap - pos, ",\r\n    \"FilePath\": ");
+        if (fp_u8) json_append_escaped(buf, cap, &pos, fp_u8);
+        else pos += (size_t)snprintf(buf + pos, cap - pos, "null");
+        pos += (size_t)snprintf(buf + pos, cap - pos,
+            ",\r\n    \"TargetMinutes\": %d,\r\n"
+            "    \"LastActiveDateKey\": \"%s\",\r\n"
+            "    \"TodaySeconds\": %d,\r\n"
+            "    \"TotalSeconds\": %d\r\n  }%s\r\n",
+            (int)entries[i].target_minutes,
+            entries[i].last_active_date,
+            (int)entries[i].today_seconds,
+            (int)entries[i].total_seconds,
+            (i + 1 < count) ? "," : "");
+        free(nu8);
+        free(fp_u8);
+    }
+    pos += (size_t)snprintf(buf + pos, cap - pos, "]\r\n");
+    write_file_utf8(path, buf, pos);
+    free(buf);
 }
