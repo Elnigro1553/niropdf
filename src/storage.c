@@ -663,3 +663,82 @@ void storage_save_sessions(const ReadingSessionPlan *entries, int32_t count) {
     write_file_utf8(path, buf, pos);
     free(buf);
 }
+
+/* --- Open Tabs Session Persistence --- */
+
+void storage_save_open_tabs(const OpenTabsSession *session) {
+    if (!session) return;
+    wchar_t dir[MAX_PATH], path[MAX_PATH];
+    if (!get_store_dir(dir, MAX_PATH)) return;
+    swprintf(path, MAX_PATH, L"%s\\open_tabs.json", dir);
+
+    int32_t c = session->count;
+    if (c < 0) c = 0;
+    if (c > NIRO_MAX_OPEN_TABS) c = NIRO_MAX_OPEN_TABS;
+
+    size_t cap = (size_t)(c + 1) * 1024 + 128;
+    char *buf = (char *)malloc(cap);
+    if (!buf) return;
+    size_t pos = 0;
+    pos += (size_t)snprintf(buf + pos, cap - pos,
+        "{\r\n  \"ActiveIndex\": %d,\r\n  \"Tabs\": [\r\n",
+        (int)session->active_index);
+
+    for (int32_t i = 0; i < c; i++) {
+        char *pu8 = niro_wide_to_utf8(session->paths[i]);
+        if (!pu8) continue;
+        pos += (size_t)snprintf(buf + pos, cap - pos, "    ");
+        json_append_escaped(buf, cap, &pos, pu8);
+        free(pu8);
+        pos += (size_t)snprintf(buf + pos, cap - pos, "%s\r\n", (i + 1 < c) ? "," : "");
+    }
+    pos += (size_t)snprintf(buf + pos, cap - pos, "  ]\r\n}\r\n");
+    write_file_utf8(path, buf, pos);
+    free(buf);
+}
+
+bool storage_load_open_tabs(OpenTabsSession *out_session) {
+    if (!out_session) return false;
+    memset(out_session, 0, sizeof(*out_session));
+    out_session->active_index = -1;
+
+    wchar_t dir[MAX_PATH], path[MAX_PATH];
+    if (!get_store_dir(dir, MAX_PATH)) return false;
+    swprintf(path, MAX_PATH, L"%s\\open_tabs.json", dir);
+
+    size_t len = 0;
+    char *json = read_file_utf8(path, &len);
+    if (!json) return false;
+
+    const char *v = NULL;
+    if (json_find_key_in_object(json, json + len, "ActiveIndex", &v)) {
+        out_session->active_index = (int32_t)atoi(v);
+    }
+    if (json_find_key_in_object(json, json + len, "Tabs", &v) && *v == '[') {
+        const char *p = v + 1;
+        const char *end = strchr(p, ']');
+        if (!end) end = json + len;
+        while (p < end && out_session->count < NIRO_MAX_OPEN_TABS) {
+            p = skip_ws(p);
+            if (*p == ',') { p++; continue; }
+            if (*p != '"') break;
+            char pu8[MAX_PATH * 3];
+            if (!json_parse_string(p, pu8, sizeof(pu8))) break;
+            p++;
+            while (*p && *p != '"') { if (*p == '\\' && *(p + 1)) p += 2; else p++; }
+            if (*p == '"') p++;
+            wchar_t *pw = niro_utf8_to_wide(pu8);
+            if (pw) {
+                if (pw[0]) {
+                    wcsncpy_s(out_session->paths[out_session->count], MAX_PATH * 2, pw, _TRUNCATE);
+                    out_session->count++;
+                }
+                free(pw);
+            }
+        }
+    }
+    free(json);
+    if (out_session->active_index >= out_session->count)
+        out_session->active_index = out_session->count - 1;
+    return out_session->count > 0;
+}

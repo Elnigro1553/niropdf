@@ -6,6 +6,13 @@
 #define NIRO_MAX_HISTORY    20
 #define NIRO_MAX_APPENDICES 64
 #define NIRO_MAX_SESSIONS   32
+#define NIRO_MAX_OPEN_TABS  16
+
+typedef struct OpenTabsSession {
+    wchar_t paths[NIRO_MAX_OPEN_TABS][MAX_PATH * 2];
+    int32_t count;
+    int32_t active_index;
+} OpenTabsSession;
 
 typedef struct AppSettings {
     ReadingTheme theme;
@@ -59,5 +66,8 @@ int32_t session_effective_today_sec(const ReadingSessionPlan *s);
 void session_add_second(ReadingSessionPlan *s);
 void session_format_duration(int32_t total_sec, wchar_t *out, size_t cap);
 void session_format_target(int32_t target_min, wchar_t *out, size_t cap);
+
+void storage_save_open_tabs(const OpenTabsSession *session);
+bool storage_load_open_tabs(OpenTabsSession *out_session);
 
 #endif /* NIRO_STORAGE_H */

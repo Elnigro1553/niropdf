@@ -27,4 +27,8 @@ void ui_draw_input_box(HDC hdc, RECT outer_rc, ThemePalette pal, bool focused, i
 void ui_apply_dark_scrollbars(HWND hwnd, ReadingTheme theme);
 void ui_apply_dwm_titlebar(HWND hwnd, ReadingTheme theme);
 
+HWND ui_create_tooltip(HWND parent);
+void ui_add_tooltip(HWND tip, HWND ctrl, const wchar_t *text);
+bool ui_register_pdf_association(wchar_t *out_msg, size_t cap);
+
 #endif /* NIRO_UI_CHROME_H */

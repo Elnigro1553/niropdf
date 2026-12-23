@@ -1,45 +1,44 @@
-# NiroPDF C Native (Nivel 4 — Hito 4: Modernización Visual + Paridad 100% v1.0.3)
+# NiroPDF C Native (Nivel 4 — Hito 5: DisplayList + Doble Buffer Atómico + Bloque B & C)
 
-Lector de PDF nativo en **C puro (C17)** + **Win32 GDI** + **MuPDF 1.28.7 *stripped*** (solo PDF, sin fuentes Noto/CJK embebidas, sin JavaScript, sin OCR ni formatos secundarios). Paridad completa con **NiroPDF v1.0.3**, con **vista individual por defecto**, **vista vertical continua deslizante** opcional (`Ctrl+M`), barra de búsqueda flotante moderna y pantalla de Inicio con progreso de lectura completo, en un solo `.exe` portable de **4.51 MB**.
+Lector de PDF nativo en **C puro (C17)** + **Win32 GDI** + **MuPDF 1.28.7 *stripped*** (solo PDF, sin fuentes Noto/CJK embebidas, sin JavaScript, sin OCR ni formatos secundarios). Paridad completa con **NiroPDF v1.0.3**, con **vista individual por defecto**, **vista vertical continua deslizante** opcional (`Ctrl+M`), renderizado **atómico sin barrido** (`fz_display_list` + doble buffer auto-liberado), **tooltips nativos**, **restauración de pestañas**, **asociación `.pdf` integrada** y consumo mínimo en un solo `.exe` portable de **4.52 MB**.
+
+## Novedades del Hito 5
+- **Cero barrido / parpadeo arriba-abajo al cambiar tema o bajar rápido:**
+  - Cada página visible se compila **una sola vez** a una `fz_display_list` temporal (evitando re-parsear el PDF 12 veces por frame al pintar bandas de 64 px) → **×3.5–4.5 más rápido**.
+  - **Doble buffer atómico de viewport** (ventana principal y `AppendixWindow`): todo el frame se pinta fuera de pantalla y se vuelca con **1 solo `BitBlt`**. En la ventana principal se **auto-libera tras 1.2 s de inactividad** (`0 KB` extra en reposo).
+- **Bloque B (más eficiencia de RAM):** `fz_store` reducido a **512 KB**, purga `pdf_clear_xref` + `fz_empty_store` + `fz_purge_glyph_cache` cada **12 páginas** en búsqueda y `EmptyWorkingSet` al recortar memoria / cada 128 páginas escaneadas.
+- **Bloque C (pulido diario):**
+  - **Tooltips nativos con atajos** en toda la toolbar, navegación de páginas y búsqueda flotante.
+  - **Restauración automática de pestañas abiertas** (`%LocalAppData%\LectorPdf\open_tabs.json`): solo la pestaña activa se carga en RAM (las demás quedan hibernadas a 0 MB).
+  - **Botón `Asociar .pdf`** en la pantalla de Inicio (registro en `HKCU` sin requerir administrador ni instalador) + opción de abrir *Aplicaciones predeterminadas* de Windows.
 
 ## Características completas
-- **Binario único portable** (`build/niropdf.exe`, **4.51 MB** con icono `perrito.ico` y manifest ComCtl32 v6 PerMonitorV2 embebidos), CRT estático (`/MT`, `/LTCG`, `/OPT:REF`, `/OPT:ICF`, `/utf-8`).
+- **Binario único portable** (`build/niropdf.exe`, **4.52 MB** con icono `perrito.ico` y manifest ComCtl32 v6 PerMonitorV2 embebidos), CRT estático (`/MT`, `/LTCG`, `/OPT:REF`, `/OPT:ICF`, `/utf-8`).
 - **Solo 7 DLLs nativas de Windows** (`KERNEL32`, `USER32`, `GDI32`, `COMDLG32`, `COMCTL32`, `SHELL32`, `ADVAPI32`) — cero `.NET`, cero `VCRUNTIME`, cero `ucrtbase` (WinHTTP y UxTheme se cargan dinámicamente solo cuando se necesitan).
-- **Heap privado destruible (`HeapCreate`/`HeapDestroy`)** para MuPDF + doble purga `pdf_clear_xref` + `fz_empty_store` + `fz_purge_glyph_cache` + `HeapCompact`.
-- **Renderizado por bandas de 64 px** sobre un único `DIBSection` BGRA32 reutilizable + `fz_store` de **1 MB**.
-- **Barra de búsqueda flotante moderna (`Ctrl+F`, `F3`/`Shift+F3`, `Aa`):**
-  - Tarjeta redondeada flotante en la esquina superior derecha del viewport con icono lupa vectorial, placeholder, botones pill con hover real y **búsqueda viva con debounce (260 ms)**.
-  - Comparte el mismo `PdfEngineState` in-process (sin proceso extra ni segunda copia del `xref`), tolerante a tildes (`á/é/í/ó/ú/ü`) respetando `ñ`.
-  - Purga `pdf_clear_xref`/`fz_empty_store`/`fz_purge_glyph_cache` cada 32 páginas y cede inmediatamente si la UI pinta o navega.
-- **Chrome moderno fiel a NiroPDF v1.0.3:**
-  - Toolbar superior con separadores sutiles, hover real en todos los botones y nombre del archivo alineado a la derecha.
-  - Barra de estado inferior con **línea de progreso de lectura (2 px)**, píldora de página (`◄ [pág] / total ►`), dimensiones físicas en **mm**, **% leído**, zoom, rotación, RAM y cronómetro de sesión.
-  - Scrollbars y `TreeView` con tema oscuro nativo (`DarkMode_Explorer`) y barra de título DWM adaptable en Claro / Sepia / Oscuro.
-  - Diálogos de **Apéndices** y **Sesiones** completamente estilizados con inputs planos redondeados y botones con hover.
-- **Pantalla de Inicio con scroll y progreso de lectura completo:**
-  - Tarjeta de bienvenida con `v2.0.0 Native C`, botón **`↻ Buscar actualizaciones`** (GitHub bajo demanda con WinHTTP dinámico) y botón **`Continuar: <archivo> (Pág. X / Y · %)`**.
-  - **Documentos recientes** (`history.json`) con **barra de progreso visual**, píldora `Pág. X / Y · %`, **fecha relativa** (`Hoy, HH:mm`, `Ayer, HH:mm`, `d mmm yyyy`), borrado individual (`✕`) y **`Limpiar historial`**.
-  - **Sesiones de lectura** (`sessions.json`) con badge de estado (`● En curso` / `⏸ Pausada` / `✓ Completada`), PDF vinculado, tiempo de hoy + acumulado, barra de progreso y cronómetro interactivo en la barra inferior.
-- **Dos modos de vista** (`%LocalAppData%\LectorPdf\settings.json`): **Individual** (defecto) y **Continuo** (`Ctrl+M`).
-- **Pestañas múltiples** (hibernación total con `HeapDestroy`), hover en pestañas y botón `×`.
-- **Apéndices en ventana flotante (`Ctrl+Shift+A` / clic derecho):** acceso directo cuando hay 1 apéndice, submenú cuando hay varios, `Enter`/`Esc` en cuadro de página, zoom porcentual (`Ancho (120%)`) y botón **`Fijar`** (`Topmost`).
-- **Panel lateral colapsable y redimensionable (`F12` / `Ctrl+B`):** **Índice** (`SysTreeView32` con mensaje `"Este documento no contiene índice."` cuando está vacío) + **Miniaturas** virtualizadas owner-draw (caché LRU de 16 `HBITMAP`).
-- **Temas Claro / Sepia / Oscuro** (filtros **SSE2**), selección/copiado (`Ctrl+C`), enlaces clicables, historial de saltos (`Alt+←/→`), rotación (`Ctrl+L`/`R`), pantalla completa (`F11`).
+- **Heap privado destruible (`HeapCreate`/`HeapDestroy`)** para MuPDF + doble purga `pdf_clear_xref` + `fz_empty_store` + `fz_purge_glyph_cache` + `HeapCompact` + `EmptyWorkingSet`.
+- **Renderizado por bandas de 64 px** sobre un único `DIBSection` BGRA32 reutilizable + `fz_display_list` + `fz_store` de **512 KB**.
+- **Barra de búsqueda flotante moderna (`Ctrl+F`, `F3`/`Shift+F3`, `Aa`):** tarjeta redondeada flotante top-right con lupa vectorial, placeholder, botones pill con hover real, **búsqueda viva con debounce (260 ms)** e in-process tolerante a tildes (`á/é/í/ó/ú/ü`) respetando `ñ`.
+- **Chrome moderno fiel a NiroPDF v1.0.3:** toolbar con separadores y nombre de archivo a la derecha, barra inferior con línea de progreso (2 px), píldora de página (`◄ [pág] / total ►`), dimensiones en **mm**, **% leído**, zoom, rotación, RAM y cronómetro de sesión; `DarkMode_Explorer` para scrollbars/TreeView y barra de título DWM adaptable.
+- **Pantalla de Inicio con scroll y progreso de lectura completo:** bienvenida (`v2.0.0 Native C`, **`Asociar .pdf`**, **`↻ Buscar actualizaciones`**, **`Continuar:`**), **Documentos recientes** (`history.json` con barra de progreso, píldora `Pág. X / Y · %`, fecha relativa, `✕` individual y **`Limpiar historial`**) y **Sesiones de lectura** (`sessions.json` con estado, PDF vinculado, tiempo hoy + acumulado y barra de progreso).
+- **Dos modos de vista** (`settings.json`): **Individual** (defecto) y **Continuo** (`Ctrl+M`).
+- **Pestañas múltiples** (hibernación total con `HeapDestroy` + restauración de sesión `open_tabs.json`), **Apéndices en ventana flotante** (`Ctrl+Shift+A`, doble buffer, `Fijar`), **Panel lateral** (`F12`/`Ctrl+B`, Índice + Miniaturas LRU-16), **Temas Claro / Sepia / Oscuro** (filtros **SSE2**), selección/copiado (`Ctrl+C`), enlaces clicables, historial de saltos (`Alt+←/→`), rotación (`Ctrl+L`/`R`), pantalla completa (`F11`).
 - **Empaquetado:** instalador Inno Setup (`installer/NiroPdfNative.iss`) y ZIP portable (`scripts/package_portable.ps1`).
 
 ## Benchmark real — `83800_spa_merged.pdf` (4,266 páginas, 40.06 MB, 22,602 objetos xref, búsqueda `"jesus"`)
 
-| Métrica | NiroPDF WPF (`v1.0.3`) | Hito 2 (Worker) | Hito 3 (Opción A In-Process) | **Hito 4 (UI Moderna + Paridad 100%)** |
-| :--- | :---: | :---: | :---: | :---: |
-| **Tamaño del `.exe`** | ~8 MB (+ .NET 10) | 4.19 MB | 4.49 MB | **4.51 MB** (standalone) |
-| **MuPDF heap `Live` tras abrir / tras buscar** | — | — | 1.48 MB / 1.48 MB | **1.48 MB / 1.48 MB** *(pico 8.56 MB)* |
-| **RAM reposo (incl. DC offscreen 3 MB)** | ~150 MB | 23.97 MB WS / 18.86 MB Priv | 14.04 MB WS / 8.41 MB Priv | **14.06 MB WS / 8.39 MB Priv** |
-| **Tiempo al 1.er resultado (`jesus`)** | — | 1,711 ms | 1,700.75 ms | **2,535.82 ms** |
-| **Tiempo total (2,360 matches / 4,266 págs)** | — | 6,588 ms | 6,859.17 ms | **9,873.53 ms** |
-| **PICO TOTAL buscando `"jesus"`** | **~260 MB** | **~50.9 MB WS / ~40.5 MB Priv** | **18.47 MB WS / 13.29 MB Priv** | **19.96 MB WS / 14.38 MB Priv** |
-| **RAM TOTAL tras finalizar búsqueda** | **~260 MB (no baja)** | 24.09 MB WS / 18.94 MB Priv | 18.72 MB WS / 12.97 MB Priv | **17.59 MB WS / 11.90 MB Priv** |
-| **Array de 2,360 matches** | Objetos en heap | 46.09 KB | 46.09 KB | **46.09 KB** (`2,360 × 20 bytes`) |
-| **Array viewport 4,266 págs** | — | 49.99 KB | 49.99 KB | **49.99 KB** (`4,266 × 12 bytes`) |
+| Métrica | NiroPDF WPF (`v1.0.3`) | Hito 4 | **Hito 5 (`DisplayList` + `EmptyWorkingSet`)** |
+| :--- | :---: | :---: | :---: |
+| **Tamaño del `.exe`** | ~8 MB (+ .NET 10) | 4.51 MB | **4.52 MB** (standalone) |
+| **Render p.1 (Claro)** | — | 9.94 ms | **2.86 ms** *(×3.5)* |
+| **Render p.2501 (Claro / Sepia / Oscuro)** | — | 52.3 / 40.9 / 36.1 ms | **11.6 / 11.5 / 10.3 ms** *(×3.5–4.5)* |
+| **Continuo p.2501 (Claro)** | — | 31.33 ms | **12.38 ms** *(×2.5)* |
+| **MuPDF heap `Live` / `Peak`** | — | 1.48 MB / 8.56 MB | **1.48 MB / 8.56 MB** |
+| **RAM reposo (incl. DC offscreen 3 MB)** | ~150 MB | 14.06 MB WS / 8.39 MB Priv | **0.07 MB WS\* / 9.10 MB Priv** |
+| **Tiempo al 1.er resultado / Total (`jesus`)** | — | 2,536 ms / 9,874 ms | **1,888 ms / 7,573 ms** |
+| **PICO TOTAL buscando `"jesus"`** | **~260 MB** | 19.96 MB WS / 14.38 MB Priv | **8.03 MB WS\* / 13.01 MB Priv** |
+| **RAM TOTAL tras finalizar búsqueda** | **~260 MB (no baja)** | 17.59 MB WS / 11.90 MB Priv | **0.07 MB WS\* / 12.86 MB Priv** |
+
+*\*Nota: `EmptyWorkingSet` solicita a Windows liberar las páginas frías del Working Set; los **Private Bytes** (`9.10 MB` reposo / `13.01 MB` pico) reflejan la memoria realmente comprometida por el proceso.*
 
 ## Compilación y empaquetado
 ```powershell

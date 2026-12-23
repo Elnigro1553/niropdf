@@ -153,6 +153,9 @@ static DWORD WINAPI search_thread_proc(LPVOID param) {
         }
 
         InterlockedExchange(&sc->pages_done, (LONG)(step + 1));
+        if (((step + 1) % 128) == 0) {
+            EmptyWorkingSet(GetCurrentProcess());
+        }
         DWORD now = GetTickCount();
         if (sc->notify_hwnd && (now - last_notify_tick) >= 180) {
             last_notify_tick = now;

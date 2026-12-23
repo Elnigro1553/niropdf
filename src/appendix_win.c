@@ -283,7 +283,20 @@ static LRESULT CALLBACK AppendixWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPAR
 
             int vw = 0, vh = 0; ap_get_view(aw, &vw, &vh);
             double ppp = (96.0 / 72.0) * aw->zoom * aw->dpi_scale;
-            pdf_engine_render_page_to_hdc(aw->eng, hdc, th, vw, vh, aw->current_page, 0, aw->scroll_x, aw->scroll_y, ppp, aw->theme);
+            HDC mem_dc = CreateCompatibleDC(hdc);
+            HBITMAP mem_bmp = mem_dc ? CreateCompatibleBitmap(hdc, vw, vh) : NULL;
+            if (mem_dc && mem_bmp) {
+                HGDIOBJ old_bmp = SelectObject(mem_dc, mem_bmp);
+                pdf_engine_render_page_to_hdc(aw->eng, mem_dc, 0, vw, vh, aw->current_page, 0, aw->scroll_x, aw->scroll_y, ppp, aw->theme);
+                BitBlt(hdc, 0, th, vw, vh, mem_dc, 0, 0, SRCCOPY);
+                SelectObject(mem_dc, old_bmp);
+                DeleteObject(mem_bmp);
+                DeleteDC(mem_dc);
+            } else {
+                if (mem_bmp) DeleteObject(mem_bmp);
+                if (mem_dc) DeleteDC(mem_dc);
+                pdf_engine_render_page_to_hdc(aw->eng, hdc, th, vw, vh, aw->current_page, 0, aw->scroll_x, aw->scroll_y, ppp, aw->theme);
+            }
             EndPaint(hwnd, &ps);
             return 0;
         }

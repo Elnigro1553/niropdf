@@ -27,8 +27,8 @@
 #define NIRO_APP_NAME L"NiroPDF"
 #define NIRO_PAGE_GAP_PTS 12.0f
 #define NIRO_BAND_HEIGHT 64
-#define NIRO_MUPDF_STORE_BYTES  (1024u * 1024u) /* 1 MB hard store limit */
-#define NIRO_SEARCH_PURGE_PAGES 32
+#define NIRO_MUPDF_STORE_BYTES  (512u * 1024u) /* 512 KB hard store limit */
+#define NIRO_SEARCH_PURGE_PAGES 12
 
 typedef struct NiroMuHeap {
     HANDLE heap;

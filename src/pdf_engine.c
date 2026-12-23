@@ -615,6 +615,7 @@ void pdf_engine_trim_memory(PdfEngineState *eng) {
     UI_LOCK(eng);
     pdf_purge_all_caches(eng);
     HeapCompact(GetProcessHeap(), 0);
+    EmptyWorkingSet(GetCurrentProcess());
     UI_UNLOCK(eng);
 }
 
@@ -715,12 +716,34 @@ static void draw_selection_in_band(
     }
 }
 
+/* Build a transient display list once per visible page so 64px band rendering never re-parses the PDF */
+static fz_display_list *build_page_display_list(fz_context *ctx, fz_page *page, fz_rect bounds) {
+    if (!ctx || !page) return NULL;
+    fz_display_list *dl = NULL;
+    fz_device *ldev = NULL;
+    fz_try(ctx) {
+        dl = fz_new_display_list(ctx, bounds);
+        ldev = fz_new_list_device(ctx, dl);
+        fz_run_page_contents(ctx, page, ldev, fz_identity, NULL);
+        fz_run_page_annots(ctx, page, ldev, fz_identity, NULL);
+        fz_close_device(ctx, ldev);
+    }
+    fz_always(ctx) {
+        fz_drop_device(ctx, ldev);
+    }
+    fz_catch(ctx) {
+        fz_drop_display_list(ctx, dl);
+        dl = NULL;
+    }
+    return dl;
+}
+
 /* Shared helper to paint one page slice inside the current band buffer */
 static void paint_page_slice_into_band(
     PdfEngineState *eng,
-    fz_page *page,
-    fz_rect bounds,
+    fz_display_list *dl,
     int32_t pidx,
+    fz_rect bounds,
     int32_t rot_steps,
     double px_per_pt,
     int px0, int py0, int px1, int py1,
@@ -745,7 +768,7 @@ static void paint_page_slice_into_band(
 
     fill_rect_bgra(eng->band_bits, eng->band_w, eng->band_h, px0 - 1, py0 - 1, px1 + 1, py1 + 1, border_bgra);
 
-    if (placeholder_only || !page) {
+    if (placeholder_only || !dl) {
         fill_rect_bgra(eng->band_bits, eng->band_w, eng->band_h, cx0, cy0, cx1, cy1, page_bg_bgra);
         return;
     }
@@ -777,8 +800,7 @@ static void paint_page_slice_into_band(
         fz_closepath(eng->ctx, clip_path);
         fz_rect clip_r = { (float)cx0, (float)cy0, (float)cx1, (float)cy1 };
         fz_clip_path(eng->ctx, dev, clip_path, 0, fz_identity, clip_r);
-        fz_run_page_contents(eng->ctx, page, dev, ctm, NULL);
-        fz_run_page_annots(eng->ctx, page, dev, ctm, NULL);
+        fz_run_display_list(eng->ctx, dl, dev, ctm, clip_r, NULL);
         fz_pop_clip(eng->ctx, dev);
         fz_close_device(eng->ctx, dev);
     }
@@ -923,19 +945,22 @@ void pdf_engine_paint_single_page(
         return;
     }
 
+    fz_display_list *dl = page ? build_page_display_list(eng->ctx, page, bounds) : NULL;
+
     for (int by = 0; by < view_h; by += NIRO_BAND_HEIGHT) {
         int bh = view_h - by;
         if (bh > NIRO_BAND_HEIGHT) bh = NIRO_BAND_HEIGHT;
 
         fill_rect_bgra(eng->band_bits, eng->band_w, eng->band_h, 0, 0, view_w, bh, bg_bgra);
         paint_page_slice_into_band(
-            eng, page, bounds, page_index, vp->rotation_steps, px_per_pt,
+            eng, dl, page_index, bounds, vp->rotation_steps, px_per_pt,
             px0, py0 - by, px1, py1 - by,
             view_w, bh, theme, false,
             matches, match_count, active_match_index, selection);
         BitBlt(hdc_dest, 0, dest_y_offset + by, view_w, bh, eng->band_dc, 0, 0, SRCCOPY);
     }
 
+    fz_drop_display_list(eng->ctx, dl);
     if (page) fz_drop_page(eng->ctx, page);
     pdf_purge_all_caches(eng);
     if ((++eng->paint_counter & 15) == 0) {
@@ -999,17 +1024,20 @@ void pdf_engine_render_page_to_hdc(
         return;
     }
 
+    fz_display_list *dl = page ? build_page_display_list(eng->ctx, page, bounds) : NULL;
+
     for (int by = 0; by < view_h; by += NIRO_BAND_HEIGHT) {
         int bh = view_h - by;
         if (bh > NIRO_BAND_HEIGHT) bh = NIRO_BAND_HEIGHT;
         fill_rect_bgra(eng->band_bits, eng->band_w, eng->band_h, 0, 0, view_w, bh, bg_bgra);
         paint_page_slice_into_band(
-            eng, page, bounds, page_index, norm_rot, px_per_pt,
+            eng, dl, page_index, bounds, norm_rot, px_per_pt,
             px0, py0 - by, px0 + pw, py0 + ph - by,
             view_w, bh, theme, false, NULL, 0, -1, NULL);
         BitBlt(hdc_dest, 0, dest_y_offset + by, view_w, bh, eng->band_dc, 0, 0, SRCCOPY);
     }
 
+    fz_drop_display_list(eng->ctx, dl);
     if (page) fz_drop_page(eng->ctx, page);
     pdf_purge_all_caches(eng);
     UI_UNLOCK(eng);
@@ -1059,6 +1087,7 @@ void pdf_engine_paint_viewport(
     if (vis_count > 16) vis_count = 16;
 
     fz_page *pages[16] = {0};
+    fz_display_list *dls[16] = {0};
     fz_rect bounds[16] = {0};
     int page_x0[16] = {0}, page_x1[16] = {0};
     int page_y0[16] = {0}, page_y1[16] = {0};
@@ -1073,6 +1102,9 @@ void pdf_engine_paint_viewport(
             }
             fz_catch(eng->ctx) {
                 if (pages[k]) { fz_drop_page(eng->ctx, pages[k]); pages[k] = NULL; }
+            }
+            if (pages[k]) {
+                dls[k] = build_page_display_list(eng->ctx, pages[k], bounds[k]);
             }
         }
         float dw = 612.0f, dh = 792.0f;
@@ -1090,6 +1122,7 @@ void pdf_engine_paint_viewport(
 
     if (!ensure_band_dib(eng, hdc_dest, view_w, NIRO_BAND_HEIGHT)) {
         for (int32_t k = 0; k < vis_count; k++) {
+            fz_drop_display_list(eng->ctx, dls[k]);
             if (pages[k]) fz_drop_page(eng->ctx, pages[k]);
         }
         UI_UNLOCK(eng);
@@ -1104,7 +1137,7 @@ void pdf_engine_paint_viewport(
         for (int32_t k = 0; k < vis_count; k++) {
             int32_t pidx = first_page + k;
             paint_page_slice_into_band(
-                eng, pages[k], bounds[k], pidx, vp->rotation_steps, px_per_pt,
+                eng, dls[k], pidx, bounds[k], vp->rotation_steps, px_per_pt,
                 page_x0[k], page_y0[k] - by, page_x1[k], page_y1[k] - by,
                 view_w, bh, theme, placeholder_only,
                 matches, match_count, active_match_index, selection);
@@ -1113,6 +1146,7 @@ void pdf_engine_paint_viewport(
     }
 
     for (int32_t k = 0; k < vis_count; k++) {
+        fz_drop_display_list(eng->ctx, dls[k]);
         if (pages[k]) fz_drop_page(eng->ctx, pages[k]);
     }
     pdf_purge_all_caches(eng);

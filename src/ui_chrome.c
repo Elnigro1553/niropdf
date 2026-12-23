@@ -1,5 +1,6 @@
 #include "ui_chrome.h"
 #include <commctrl.h>
+#include <shlobj.h>
 
 #define NIRO_HOVER_PROP L"NiroHover"
 #define NIRO_SUBCLASS_ID 101
@@ -155,4 +156,71 @@ void ui_apply_dwm_titlebar(HWND hwnd, ReadingTheme theme) {
         fn(hwnd, 36 /* DWMWA_TEXT_COLOR */, &text, sizeof(text));
     }
     FreeLibrary(dwm);
+}
+
+HWND ui_create_tooltip(HWND parent) {
+    if (!parent) return NULL;
+    HWND tip = CreateWindowExW(
+        WS_EX_TOPMOST, TOOLTIPS_CLASSW, NULL,
+        WS_POPUP | TTS_NOPREFIX | TTS_ALWAYSTIP,
+        CW_USEDEFAULT, CW_USEDEFAULT, CW_USEDEFAULT, CW_USEDEFAULT,
+        parent, NULL, GetModuleHandleW(NULL), NULL);
+    if (tip) {
+        SendMessageW(tip, TTM_SETMAXTIPWIDTH, 0, 320);
+        SendMessageW(tip, TTM_SETDELAYTIME, TTDT_INITIAL, 450);
+    }
+    return tip;
+}
+
+void ui_add_tooltip(HWND tip, HWND ctrl, const wchar_t *text) {
+    if (!tip || !ctrl || !text || !text[0]) return;
+    TTTOOLINFOW ti;
+    memset(&ti, 0, sizeof(ti));
+    ti.cbSize = sizeof(ti);
+    ti.uFlags = TTF_IDISHWND | TTF_SUBCLASS;
+    ti.hwnd = GetParent(ctrl);
+    ti.uId = (UINT_PTR)ctrl;
+    ti.lpszText = (LPWSTR)text;
+    SendMessageW(tip, TTM_ADDTOOLW, 0, (LPARAM)&ti);
+}
+
+static bool reg_set_str_hkcu(const wchar_t *subkey, const wchar_t *val_name, const wchar_t *data) {
+    HKEY hk = NULL;
+    LONG rc = RegCreateKeyExW(HKEY_CURRENT_USER, subkey, 0, NULL, REG_OPTION_NON_VOLATILE, KEY_SET_VALUE, NULL, &hk, NULL);
+    if (rc != ERROR_SUCCESS || !hk) return false;
+    DWORD bytes = (DWORD)((wcslen(data) + 1) * sizeof(wchar_t));
+    rc = RegSetValueExW(hk, val_name, 0, REG_SZ, (const BYTE *)data, bytes);
+    RegCloseKey(hk);
+    return rc == ERROR_SUCCESS;
+}
+
+bool ui_register_pdf_association(wchar_t *out_msg, size_t cap) {
+    wchar_t exe[MAX_PATH] = {0};
+    if (GetModuleFileNameW(NULL, exe, MAX_PATH) == 0) {
+        if (out_msg && cap) swprintf(out_msg, cap, L"No se pudo obtener la ruta del ejecutable.");
+        return false;
+    }
+
+    wchar_t icon_val[MAX_PATH + 16];
+    wchar_t cmd_val[MAX_PATH + 32];
+    swprintf(icon_val, MAX_PATH + 16, L"\"%s\",0", exe);
+    swprintf(cmd_val, MAX_PATH + 32, L"\"%s\" \"%%1\"", exe);
+
+    bool ok = true;
+    ok &= reg_set_str_hkcu(L"Software\\Classes\\NiroPDF.Native.Document", NULL, L"Documento PDF (NiroPDF)");
+    ok &= reg_set_str_hkcu(L"Software\\Classes\\NiroPDF.Native.Document\\DefaultIcon", NULL, icon_val);
+    ok &= reg_set_str_hkcu(L"Software\\Classes\\NiroPDF.Native.Document\\shell\\open\\command", NULL, cmd_val);
+    ok &= reg_set_str_hkcu(L"Software\\Classes\\.pdf\\OpenWithProgids", L"NiroPDF.Native.Document", L"");
+
+    if (ok) {
+        SHChangeNotify(SHCNE_ASSOCCHANGED, SHCNF_IDLIST, NULL, NULL);
+        if (out_msg && cap) {
+            swprintf(out_msg, cap,
+                L"NiroPDF quedó registrado para abrir archivos .pdf (sin requerir administrador).\n\n"
+                L"Ruta registrada:\n%s", exe);
+        }
+    } else {
+        if (out_msg && cap) swprintf(out_msg, cap, L"No se pudo escribir la asociación en el registro de usuario.");
+    }
+    return ok;
 }
