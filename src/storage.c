@@ -204,6 +204,9 @@ int32_t storage_load_history(HistoryEntry *out_entries, int32_t max_entries) {
                 else if (strncmp(v, "\"Manual\"", 8) == 0 || *v == '2') e.zoom_mode = ZOOM_MANUAL;
                 else e.zoom_mode = ZOOM_FIT_WIDTH;
             }
+            if (json_find_key_in_object(os, oe, "LastOpenedUtc", &v)) {
+                json_parse_string(v, e.last_opened_utc, sizeof(e.last_opened_utc));
+            }
             if (e.zoom < 0.25 || e.zoom > 6.0) e.zoom = 1.0;
             out_entries[count++] = e;
         }
@@ -226,6 +229,13 @@ bool storage_get_history_entry(const wchar_t *file_path, HistoryEntry *out_entry
     return false;
 }
 
+static void get_now_iso_utc(char out[32]) {
+    SYSTEMTIME st;
+    GetSystemTime(&st);
+    snprintf(out, 32, "%04d-%02d-%02dT%02d:%02d:%02dZ",
+             st.wYear, st.wMonth, st.wDay, st.wHour, st.wMinute, st.wSecond);
+}
+
 static void save_history_array(const HistoryEntry *entries, int32_t count) {
     wchar_t dir[MAX_PATH], path[MAX_PATH];
     if (!get_store_dir(dir, MAX_PATH)) return;
@@ -237,15 +247,13 @@ static void save_history_array(const HistoryEntry *entries, int32_t count) {
     size_t pos = 0;
     pos += (size_t)snprintf(buf + pos, cap - pos, "[\r\n");
 
-    SYSTEMTIME st;
-    GetSystemTime(&st);
-    char iso[48];
-    snprintf(iso, sizeof(iso), "%04d-%02d-%02dT%02d:%02d:%02dZ",
-             st.wYear, st.wMonth, st.wDay, st.wHour, st.wMinute, st.wSecond);
+    char now_iso[32];
+    get_now_iso_utc(now_iso);
 
     for (int32_t i = 0; i < count; i++) {
         char *fp_u8 = niro_wide_to_utf8(entries[i].file_path);
         if (!fp_u8) continue;
+        const char *ts = entries[i].last_opened_utc[0] ? entries[i].last_opened_utc : now_iso;
         pos += (size_t)snprintf(buf + pos, cap - pos, "  {\r\n    \"FilePath\": ");
         json_append_escaped(buf, cap, &pos, fp_u8);
         free(fp_u8);
@@ -261,7 +269,7 @@ static void save_history_array(const HistoryEntry *entries, int32_t count) {
             (int)entries[i].zoom_mode,
             entries[i].zoom,
             (int)entries[i].rotation_steps,
-            iso,
+            ts,
             (i + 1 < count) ? "," : "");
     }
     pos += (size_t)snprintf(buf + pos, cap - pos, "]\r\n");
@@ -276,7 +284,9 @@ void storage_upsert_history(const HistoryEntry *entry) {
 
     HistoryEntry merged[NIRO_MAX_HISTORY];
     int32_t out_n = 0;
-    merged[out_n++] = *entry;
+    merged[out_n] = *entry;
+    get_now_iso_utc(merged[out_n].last_opened_utc);
+    out_n++;
 
     for (int32_t i = 0; i < n && out_n < NIRO_MAX_HISTORY; i++) {
         if (_wcsicmp(existing[i].file_path, entry->file_path) != 0) {
@@ -286,8 +296,74 @@ void storage_upsert_history(const HistoryEntry *entry) {
     save_history_array(merged, out_n);
 }
 
+void storage_remove_history(const wchar_t *file_path) {
+    if (!file_path || !file_path[0]) return;
+    HistoryEntry existing[NIRO_MAX_HISTORY];
+    int32_t n = storage_load_history(existing, NIRO_MAX_HISTORY);
+    HistoryEntry kept[NIRO_MAX_HISTORY];
+    int32_t out_n = 0;
+    for (int32_t i = 0; i < n; i++) {
+        if (_wcsicmp(existing[i].file_path, file_path) != 0) {
+            kept[out_n++] = existing[i];
+        }
+    }
+    save_history_array(kept, out_n);
+}
+
 void storage_clear_history(void) {
     save_history_array(NULL, 0);
+}
+
+void storage_format_relative_utc(const char *iso_utc, wchar_t *out, size_t cap) {
+    if (!out || cap == 0) return;
+    out[0] = L'\0';
+    if (!iso_utc || !iso_utc[0]) return;
+
+    int y = 0, mo = 0, d = 0, h = 0, mi = 0, s = 0;
+    if (sscanf(iso_utc, "%d-%d-%dT%d:%d:%d", &y, &mo, &d, &h, &mi, &s) < 5)
+        return;
+
+    SYSTEMTIME utc, loc, now;
+    memset(&utc, 0, sizeof(utc));
+    utc.wYear = (WORD)y;
+    utc.wMonth = (WORD)mo;
+    utc.wDay = (WORD)d;
+    utc.wHour = (WORD)h;
+    utc.wMinute = (WORD)mi;
+    utc.wSecond = (WORD)s;
+
+    if (!SystemTimeToTzSpecificLocalTime(NULL, &utc, &loc)) loc = utc;
+    GetLocalTime(&now);
+
+    /* Compare local calendar dates using midnight FILETIME */
+    SYSTEMTIME lday = loc, nday = now;
+    lday.wHour = lday.wMinute = lday.wSecond = lday.wMilliseconds = 0;
+    nday.wHour = nday.wMinute = nday.wSecond = nday.wMilliseconds = 0;
+    FILETIME ftl, ftn;
+    if (SystemTimeToFileTime(&lday, &ftl) && SystemTimeToFileTime(&nday, &ftn)) {
+        ULARGE_INTEGER ul, un;
+        ul.LowPart = ftl.dwLowDateTime; ul.HighPart = ftl.dwHighDateTime;
+        un.LowPart = ftn.dwLowDateTime; un.HighPart = ftn.dwHighDateTime;
+        const ULONGLONG DAY_100NS = 864000000000ULL;
+        if (un.QuadPart >= ul.QuadPart) {
+            ULONGLONG diff_days = (un.QuadPart - ul.QuadPart) / DAY_100NS;
+            if (diff_days == 0) {
+                swprintf(out, cap, L"Hoy, %02d:%02d", (int)loc.wHour, (int)loc.wMinute);
+                return;
+            }
+            if (diff_days == 1) {
+                swprintf(out, cap, L"Ayer, %02d:%02d", (int)loc.wHour, (int)loc.wMinute);
+                return;
+            }
+        }
+    }
+
+    static const wchar_t *MONTHS[12] = {
+        L"ene", L"feb", L"mar", L"abr", L"may", L"jun",
+        L"jul", L"ago", L"sep", L"oct", L"nov", L"dic"
+    };
+    const wchar_t *mstr = (loc.wMonth >= 1 && loc.wMonth <= 12) ? MONTHS[loc.wMonth - 1] : L"";
+    swprintf(out, cap, L"%d %s %04d", (int)loc.wDay, mstr, (int)loc.wYear);
 }
 
 /* --- Appendices (dictionary JSON preserving other documents) --- */

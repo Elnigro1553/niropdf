@@ -1,4 +1,6 @@
 #include "appendix_win.h"
+#include "ui_chrome.h"
+#include <commctrl.h>
 
 #define IDC_AP_COMBO   3001
 #define IDC_AP_PREV    3002
@@ -36,20 +38,8 @@ struct AppendixWindow {
 };
 
 static void apply_dwm_theme(HWND hwnd, ReadingTheme theme) {
-    HMODULE dwm = LoadLibraryW(L"dwmapi.dll");
-    if (!dwm) return;
-    typedef HRESULT(WINAPI *DwmSetAttrFn)(HWND, DWORD, LPCVOID, DWORD);
-    DwmSetAttrFn fn = (DwmSetAttrFn)GetProcAddress(dwm, "DwmSetWindowAttribute");
-    if (fn) {
-        ThemePalette pal = niro_get_palette(theme);
-        BOOL dark = (theme == THEME_DARK) ? TRUE : FALSE;
-        COLORREF cap = pal.surface_bg;
-        COLORREF txt = pal.text_primary;
-        fn(hwnd, 20, &dark, sizeof(dark));
-        fn(hwnd, 35, &cap, sizeof(cap));
-        fn(hwnd, 36, &txt, sizeof(txt));
-    }
-    FreeLibrary(dwm);
+    ui_apply_dwm_titlebar(hwnd, theme);
+    ui_apply_dark_scrollbars(hwnd, theme);
 }
 
 static int ap_spx(const AppendixWindow *aw, int v) {
@@ -119,7 +109,7 @@ static void ap_layout(AppendixWindow *aw) {
     int rx = w - ap_spx(aw, 6);
     rx -= ap_spx(aw, 48); MoveWindow(aw->btn_pin, rx, by, ap_spx(aw, 48), bh, TRUE); rx -= ap_spx(aw, 4);
     rx -= ap_spx(aw, 26); MoveWindow(aw->btn_zin, rx, by, ap_spx(aw, 26), bh, TRUE); rx -= ap_spx(aw, 3);
-    rx -= ap_spx(aw, 52); MoveWindow(aw->btn_fitw, rx, by, ap_spx(aw, 52), bh, TRUE); rx -= ap_spx(aw, 3);
+    rx -= ap_spx(aw, 88); MoveWindow(aw->btn_fitw, rx, by, ap_spx(aw, 88), bh, TRUE); rx -= ap_spx(aw, 3);
     rx -= ap_spx(aw, 26); MoveWindow(aw->btn_zout, rx, by, ap_spx(aw, 26), bh, TRUE);
 }
 
@@ -131,8 +121,41 @@ static void ap_sync_ui(AppendixWindow *aw) {
     int pc = pdf_engine_page_count(aw->eng);
     swprintf(pbuf, 32, L"/ %d", pc);
     SetWindowTextW(aw->lbl_total, pbuf);
+    if (aw->fit_width) {
+        swprintf(pbuf, 32, L"Ancho (%.0f%%)", aw->zoom * 100.0);
+        SetWindowTextW(aw->btn_fitw, pbuf);
+    } else {
+        swprintf(pbuf, 32, L"%.0f%%", aw->zoom * 100.0);
+        SetWindowTextW(aw->btn_fitw, pbuf);
+    }
     InvalidateRect(aw->btn_fitw, NULL, FALSE);
     InvalidateRect(aw->btn_pin, NULL, FALSE);
+}
+
+static void ap_goto(AppendixWindow *aw, int32_t page, bool to_bottom);
+
+static LRESULT CALLBACK ApPageEditSubclass(
+    HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam, UINT_PTR uid, DWORD_PTR ref)
+{
+    AppendixWindow *aw = (AppendixWindow *)ref;
+    if (msg == WM_KEYDOWN) {
+        if (wParam == VK_RETURN && aw) {
+            wchar_t buf[32] = {0};
+            GetWindowTextW(hwnd, buf, 32);
+            int p = _wtoi(buf);
+            if (p >= 1) ap_goto(aw, p - 1, false);
+            SetFocus(aw->hwnd);
+            return 0;
+        }
+        if (wParam == VK_ESCAPE && aw) {
+            ap_sync_ui(aw);
+            SetFocus(aw->hwnd);
+            return 0;
+        }
+    } else if (msg == WM_NCDESTROY) {
+        RemoveWindowSubclass(hwnd, ApPageEditSubclass, uid);
+    }
+    return DefSubclassProc(hwnd, msg, wParam, lParam);
 }
 
 static void ap_goto(AppendixWindow *aw, int32_t page, bool to_bottom) {
@@ -185,6 +208,11 @@ static LRESULT CALLBACK AppendixWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPAR
             for (size_t i = 0; i < sizeof(ctrls) / sizeof(ctrls[0]); i++)
                 SendMessageW(ctrls[i], WM_SETFONT, (WPARAM)aw->font, TRUE);
 
+            HWND btns[] = { aw->btn_prev, aw->btn_next, aw->btn_zout, aw->btn_fitw, aw->btn_zin, aw->btn_pin };
+            for (size_t i = 0; i < sizeof(btns) / sizeof(btns[0]); i++)
+                ui_subclass_hover_button(btns[i]);
+            SetWindowSubclass(aw->edit_page, ApPageEditSubclass, 201, (DWORD_PTR)aw);
+
             apply_dwm_theme(hwnd, aw->theme);
             ap_layout(aw);
             return 0;
@@ -193,32 +221,13 @@ static LRESULT CALLBACK AppendixWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPAR
         case WM_DRAWITEM: {
             const DRAWITEMSTRUCT *dis = (const DRAWITEMSTRUCT *)lParam;
             ThemePalette pal = niro_get_palette(aw->theme);
-            HBRUSH bg_br = CreateSolidBrush(pal.surface_bg);
-            FillRect(dis->hDC, &dis->rcItem, bg_br);
-            DeleteObject(bg_br);
-
             int id = (int)dis->CtlID;
             bool active = (id == IDC_AP_FITW && aw->fit_width) || (id == IDC_AP_PIN && aw->pinned);
             bool pressed = (dis->itemState & ODS_SELECTED) != 0;
-            COLORREF fill = active ? pal.btn_active_bg : (pressed ? pal.btn_hover : pal.surface_bg);
-            COLORREF bdr  = active ? pal.btn_active_border : (pressed ? pal.border_line : pal.surface_bg);
-            COLORREF fg   = active ? pal.btn_active_fg : pal.text_primary;
-
-            HBRUSH br = CreateSolidBrush(fill);
-            HPEN pen = CreatePen(PS_SOLID, 1, bdr);
-            HGDIOBJ ob = SelectObject(dis->hDC, br);
-            HGDIOBJ op = SelectObject(dis->hDC, pen);
-            RoundRect(dis->hDC, dis->rcItem.left, dis->rcItem.top, dis->rcItem.right, dis->rcItem.bottom, ap_spx(aw, 6), ap_spx(aw, 6));
-            SelectObject(dis->hDC, ob); SelectObject(dis->hDC, op);
-            DeleteObject(br); DeleteObject(pen);
-
+            bool hovered = ui_is_button_hovered(dis->hwndItem);
             wchar_t txt[32] = {0}; GetWindowTextW(dis->hwndItem, txt, 32);
-            SetBkMode(dis->hDC, TRANSPARENT);
-            SetTextColor(dis->hDC, fg);
-            HFONT of = (HFONT)SelectObject(dis->hDC, aw->font);
-            RECT r = dis->rcItem;
-            DrawTextW(dis->hDC, txt, -1, &r, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
-            SelectObject(dis->hDC, of);
+            ui_draw_styled_button(dis->hDC, dis->rcItem, txt, aw->font, pal, pal.surface_bg,
+                                  hovered, pressed, active, false, false, ap_spx(aw, 6));
             return TRUE;
         }
 
@@ -297,20 +306,20 @@ static LRESULT CALLBACK AppendixWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPAR
                 aw->fit_width = false;
                 aw->zoom = fmax(0.25, aw->zoom / 1.15);
                 ap_update_scrollbars(aw);
+                ap_sync_ui(aw);
                 InvalidateRect(hwnd, NULL, FALSE);
-                InvalidateRect(aw->btn_fitw, NULL, FALSE);
             } else if (id == IDC_AP_ZIN) {
                 aw->fit_width = false;
                 aw->zoom = fmin(4.0, aw->zoom * 1.15);
                 ap_update_scrollbars(aw);
+                ap_sync_ui(aw);
                 InvalidateRect(hwnd, NULL, FALSE);
-                InvalidateRect(aw->btn_fitw, NULL, FALSE);
             } else if (id == IDC_AP_FITW) {
                 aw->fit_width = true;
                 ap_compute_zoom(aw);
                 ap_update_scrollbars(aw);
+                ap_sync_ui(aw);
                 InvalidateRect(hwnd, NULL, FALSE);
-                InvalidateRect(aw->btn_fitw, NULL, FALSE);
             } else if (id == IDC_AP_PIN) {
                 aw->pinned = !aw->pinned;
                 SetWindowPos(hwnd, aw->pinned ? HWND_TOPMOST : HWND_NOTOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE);
@@ -360,8 +369,8 @@ static LRESULT CALLBACK AppendixWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPAR
                 if (aw->zoom < 0.25) aw->zoom = 0.25;
                 if (aw->zoom > 4.0) aw->zoom = 4.0;
                 ap_update_scrollbars(aw);
+                ap_sync_ui(aw);
                 InvalidateRect(hwnd, NULL, FALSE);
-                InvalidateRect(aw->btn_fitw, NULL, FALSE);
                 return 0;
             }
             int vw = 0, vh = 0; ap_get_view(aw, &vw, &vh);
@@ -494,6 +503,7 @@ typedef struct PromptState {
     HWND hwnd, edit;
     HFONT font;
     ReadingTheme theme;
+    double dpi_scale;
     HBRUSH bg_br, in_br;
     bool accepted;
     bool done;
@@ -510,6 +520,32 @@ static LRESULT CALLBACK PromptWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM
     if (!st) return DefWindowProcW(hwnd, msg, wParam, lParam);
 
     switch (msg) {
+        case WM_PAINT: {
+            PAINTSTRUCT ps;
+            HDC hdc = BeginPaint(hwnd, &ps);
+            RECT rc; GetClientRect(hwnd, &rc);
+            FillRect(hdc, &rc, st->bg_br);
+            if (st->edit) {
+                ThemePalette pal = niro_get_palette(st->theme);
+                RECT er; GetWindowRect(st->edit, &er);
+                MapWindowPoints(HWND_DESKTOP, hwnd, (LPPOINT)&er, 2);
+                InflateRect(&er, 4, 4);
+                ui_draw_input_box(hdc, er, pal, GetFocus() == st->edit, (int)lround(6.0 * st->dpi_scale));
+            }
+            EndPaint(hwnd, &ps);
+            return 0;
+        }
+        case WM_DRAWITEM: {
+            const DRAWITEMSTRUCT *dis = (const DRAWITEMSTRUCT *)lParam;
+            ThemePalette pal = niro_get_palette(st->theme);
+            bool primary = (dis->CtlID == IDOK);
+            bool pressed = (dis->itemState & ODS_SELECTED) != 0;
+            bool hovered = ui_is_button_hovered(dis->hwndItem);
+            wchar_t txt[32] = {0}; GetWindowTextW(dis->hwndItem, txt, 32);
+            ui_draw_styled_button(dis->hDC, dis->rcItem, txt, st->font, pal, pal.surface_bg,
+                                  hovered, pressed, primary, false, !primary, (int)lround(6.0 * st->dpi_scale));
+            return TRUE;
+        }
         case WM_CTLCOLORSTATIC: {
             ThemePalette pal = niro_get_palette(st->theme);
             SetTextColor((HDC)wParam, pal.text_primary);
@@ -522,12 +558,13 @@ static LRESULT CALLBACK PromptWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM
             SetBkColor((HDC)wParam, pal.input_bg);
             return (LRESULT)st->in_br;
         }
-        case WM_ERASEBKGND: {
-            RECT rc; GetClientRect(hwnd, &rc);
-            FillRect((HDC)wParam, &rc, st->bg_br);
+        case WM_ERASEBKGND:
             return 1;
-        }
         case WM_COMMAND:
+            if (HIWORD(wParam) == EN_SETFOCUS || HIWORD(wParam) == EN_KILLFOCUS) {
+                InvalidateRect(hwnd, NULL, FALSE);
+                return 0;
+            }
             if (LOWORD(wParam) == IDOK) {
                 GetWindowTextW(st->edit, st->result, 128);
                 st->accepted = (st->result[0] != L'\0');
@@ -575,6 +612,7 @@ bool appendix_prompt_name(
     PromptState st; memset(&st, 0, sizeof(st));
     st.theme = theme;
     st.font = font;
+    st.dpi_scale = dpi_scale;
     st.bg_br = CreateSolidBrush(pal.surface_bg);
     st.in_br = CreateSolidBrush(pal.input_bg);
 
@@ -594,9 +632,11 @@ bool appendix_prompt_name(
     swprintf(label, 128, L"Nombre del apéndice (inicia en pág. %d):", page_number);
     int pad = (int)lround(16.0 * dpi_scale);
     HWND lbl = CreateWindowW(L"STATIC", label, WS_CHILD | WS_VISIBLE, pad, pad, w - pad * 2 - 16, (int)lround(20.0 * dpi_scale), dlg, NULL, NULL, NULL);
-    st.edit = CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", default_name, WS_CHILD | WS_VISIBLE | ES_AUTOHSCROLL | WS_TABSTOP, pad, pad + (int)lround(26.0 * dpi_scale), w - pad * 2 - 16, (int)lround(26.0 * dpi_scale), dlg, NULL, NULL, NULL);
-    HWND okb = CreateWindowW(L"BUTTON", L"Guardar", WS_CHILD | WS_VISIBLE | BS_DEFPUSHBUTTON | WS_TABSTOP, w - pad - (int)lround(186.0 * dpi_scale), pad + (int)lround(64.0 * dpi_scale), (int)lround(84.0 * dpi_scale), (int)lround(28.0 * dpi_scale), dlg, (HMENU)IDOK, NULL, NULL);
-    HWND cnb = CreateWindowW(L"BUTTON", L"Cancelar", WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON | WS_TABSTOP, w - pad - (int)lround(96.0 * dpi_scale), pad + (int)lround(64.0 * dpi_scale), (int)lround(84.0 * dpi_scale), (int)lround(28.0 * dpi_scale), dlg, (HMENU)IDCANCEL, NULL, NULL);
+    st.edit = CreateWindowExW(0, L"EDIT", default_name, WS_CHILD | WS_VISIBLE | ES_AUTOHSCROLL | WS_TABSTOP, pad + 4, pad + (int)lround(29.0 * dpi_scale), w - pad * 2 - 24, (int)lround(18.0 * dpi_scale), dlg, NULL, NULL, NULL);
+    HWND okb = CreateWindowW(L"BUTTON", L"Guardar", WS_CHILD | WS_VISIBLE | BS_OWNERDRAW | WS_TABSTOP, w - pad - (int)lround(186.0 * dpi_scale), pad + (int)lround(64.0 * dpi_scale), (int)lround(84.0 * dpi_scale), (int)lround(28.0 * dpi_scale), dlg, (HMENU)IDOK, NULL, NULL);
+    HWND cnb = CreateWindowW(L"BUTTON", L"Cancelar", WS_CHILD | WS_VISIBLE | BS_OWNERDRAW | WS_TABSTOP, w - pad - (int)lround(96.0 * dpi_scale), pad + (int)lround(64.0 * dpi_scale), (int)lround(84.0 * dpi_scale), (int)lround(28.0 * dpi_scale), dlg, (HMENU)IDCANCEL, NULL, NULL);
+    ui_subclass_hover_button(okb);
+    ui_subclass_hover_button(cnb);
 
     SendMessageW(lbl, WM_SETFONT, (WPARAM)font, TRUE);
     SendMessageW(st.edit, WM_SETFONT, (WPARAM)font, TRUE);

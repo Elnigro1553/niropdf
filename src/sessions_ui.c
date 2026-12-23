@@ -1,4 +1,5 @@
 #include "sessions_ui.h"
+#include "ui_chrome.h"
 #include <commdlg.h>
 
 #define IDC_SD_NAME   4001
@@ -9,7 +10,9 @@
 
 typedef struct SessionDlgState {
     HWND hwnd, ed_name, ed_file, ed_mins;
+    HFONT font;
     ReadingTheme theme;
+    double dpi_scale;
     HBRUSH bg_br, in_br;
     bool accepted;
     bool done;
@@ -17,19 +20,7 @@ typedef struct SessionDlgState {
 } SessionDlgState;
 
 static void sd_apply_dwm(HWND hwnd, ReadingTheme theme) {
-    HMODULE dwm = LoadLibraryW(L"dwmapi.dll");
-    if (!dwm) return;
-    typedef HRESULT(WINAPI *DwmSetAttrFn)(HWND, DWORD, LPCVOID, DWORD);
-    DwmSetAttrFn fn = (DwmSetAttrFn)GetProcAddress(dwm, "DwmSetWindowAttribute");
-    if (fn) {
-        ThemePalette pal = niro_get_palette(theme);
-        BOOL dark = (theme == THEME_DARK) ? TRUE : FALSE;
-        COLORREF cap = pal.surface_bg, txt = pal.text_primary;
-        fn(hwnd, 20, &dark, sizeof(dark));
-        fn(hwnd, 35, &cap, sizeof(cap));
-        fn(hwnd, 36, &txt, sizeof(txt));
-    }
-    FreeLibrary(dwm);
+    ui_apply_dwm_titlebar(hwnd, theme);
 }
 
 static LRESULT CALLBACK SessionDlgProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
@@ -42,10 +33,36 @@ static LRESULT CALLBACK SessionDlgProc(HWND hwnd, UINT msg, WPARAM wParam, LPARA
     if (!st) return DefWindowProcW(hwnd, msg, wParam, lParam);
 
     switch (msg) {
-        case WM_ERASEBKGND: {
-            RECT rc; GetClientRect(hwnd, &rc);
-            FillRect((HDC)wParam, &rc, st->bg_br);
+        case WM_ERASEBKGND:
             return 1;
+        case WM_PAINT: {
+            PAINTSTRUCT ps;
+            HDC hdc = BeginPaint(hwnd, &ps);
+            RECT rc; GetClientRect(hwnd, &rc);
+            FillRect(hdc, &rc, st->bg_br);
+            ThemePalette pal = niro_get_palette(st->theme);
+            HWND edits[3] = { st->ed_name, st->ed_file, st->ed_mins };
+            int rad = (int)lround(6.0 * st->dpi_scale);
+            for (int i = 0; i < 3; i++) {
+                if (!edits[i]) continue;
+                RECT er; GetWindowRect(edits[i], &er);
+                MapWindowPoints(HWND_DESKTOP, hwnd, (LPPOINT)&er, 2);
+                InflateRect(&er, 4, 4);
+                ui_draw_input_box(hdc, er, pal, GetFocus() == edits[i], rad);
+            }
+            EndPaint(hwnd, &ps);
+            return 0;
+        }
+        case WM_DRAWITEM: {
+            const DRAWITEMSTRUCT *dis = (const DRAWITEMSTRUCT *)lParam;
+            ThemePalette pal = niro_get_palette(st->theme);
+            bool primary = (dis->CtlID == IDOK);
+            bool pressed = (dis->itemState & ODS_SELECTED) != 0;
+            bool hovered = ui_is_button_hovered(dis->hwndItem);
+            wchar_t txt[32] = {0}; GetWindowTextW(dis->hwndItem, txt, 32);
+            ui_draw_styled_button(dis->hDC, dis->rcItem, txt, st->font, pal, pal.surface_bg,
+                                  hovered, pressed, primary, false, !primary, (int)lround(6.0 * st->dpi_scale));
+            return TRUE;
         }
         case WM_CTLCOLORSTATIC: {
             ThemePalette pal = niro_get_palette(st->theme);
@@ -61,6 +78,10 @@ static LRESULT CALLBACK SessionDlgProc(HWND hwnd, UINT msg, WPARAM wParam, LPARA
         }
         case WM_COMMAND: {
             int id = LOWORD(wParam);
+            if (HIWORD(wParam) == EN_SETFOCUS || HIWORD(wParam) == EN_KILLFOCUS) {
+                InvalidateRect(hwnd, NULL, FALSE);
+                return 0;
+            }
             if (id == IDC_SD_BROWSE) {
                 wchar_t fb[MAX_PATH * 2] = {0};
                 OPENFILENAMEW ofn; memset(&ofn, 0, sizeof(ofn));
@@ -133,6 +154,8 @@ bool session_dialog_show(
     ThemePalette pal = niro_get_palette(theme);
     SessionDlgState st; memset(&st, 0, sizeof(st));
     st.theme = theme;
+    st.font = font;
+    st.dpi_scale = dpi_scale;
     st.bg_br = CreateSolidBrush(pal.surface_bg);
     st.in_br = CreateSolidBrush(pal.input_bg);
     if (existing) st.result = *existing;
@@ -159,21 +182,25 @@ bool session_dialog_show(
     sd_apply_dwm(dlg, theme);
 
     int cy = pad;
-    HWND l1 = CreateWindowW(L"STATIC", L"Nombre de la sesión:", WS_CHILD | WS_VISIBLE, pad, cy, inner_w, (int)lround(18.0 * dpi_scale), dlg, NULL, NULL, NULL); cy += (int)lround(22.0 * dpi_scale);
-    st.ed_name = CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", st.result.name, WS_CHILD | WS_VISIBLE | ES_AUTOHSCROLL, pad, cy, inner_w, (int)lround(26.0 * dpi_scale), dlg, (HMENU)IDC_SD_NAME, NULL, NULL); cy += (int)lround(36.0 * dpi_scale);
+    HWND l1 = CreateWindowW(L"STATIC", L"Nombre de la sesión:", WS_CHILD | WS_VISIBLE, pad, cy, inner_w, (int)lround(18.0 * dpi_scale), dlg, NULL, NULL, NULL); cy += (int)lround(24.0 * dpi_scale);
+    st.ed_name = CreateWindowExW(0, L"EDIT", st.result.name, WS_CHILD | WS_VISIBLE | ES_AUTOHSCROLL, pad + 4, cy + 2, inner_w - 8, (int)lround(18.0 * dpi_scale), dlg, (HMENU)IDC_SD_NAME, NULL, NULL); cy += (int)lround(36.0 * dpi_scale);
 
-    HWND l2 = CreateWindowW(L"STATIC", L"PDF vinculado (opcional):", WS_CHILD | WS_VISIBLE, pad, cy, inner_w, (int)lround(18.0 * dpi_scale), dlg, NULL, NULL, NULL); cy += (int)lround(22.0 * dpi_scale);
-    int bw1 = (int)lround(76.0 * dpi_scale), bw2 = (int)lround(56.0 * dpi_scale);
-    st.ed_file = CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", st.result.file_path, WS_CHILD | WS_VISIBLE | ES_AUTOHSCROLL, pad, cy, inner_w - bw1 - bw2 - 12, (int)lround(26.0 * dpi_scale), dlg, (HMENU)IDC_SD_FILE, NULL, NULL);
-    HWND bb = CreateWindowW(L"BUTTON", L"Examinar...", WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON, pad + inner_w - bw1 - bw2 - 6, cy, bw1, (int)lround(26.0 * dpi_scale), dlg, (HMENU)IDC_SD_BROWSE, NULL, NULL);
-    HWND bc = CreateWindowW(L"BUTTON", L"Quitar", WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON, pad + inner_w - bw2, cy, bw2, (int)lround(26.0 * dpi_scale), dlg, (HMENU)IDC_SD_CLEAR, NULL, NULL); cy += (int)lround(36.0 * dpi_scale);
+    HWND l2 = CreateWindowW(L"STATIC", L"PDF vinculado (opcional):", WS_CHILD | WS_VISIBLE, pad, cy, inner_w, (int)lround(18.0 * dpi_scale), dlg, NULL, NULL, NULL); cy += (int)lround(24.0 * dpi_scale);
+    int bw1 = (int)lround(80.0 * dpi_scale), bw2 = (int)lround(56.0 * dpi_scale);
+    st.ed_file = CreateWindowExW(0, L"EDIT", st.result.file_path, WS_CHILD | WS_VISIBLE | ES_AUTOHSCROLL, pad + 4, cy + 2, inner_w - bw1 - bw2 - 22, (int)lround(18.0 * dpi_scale), dlg, (HMENU)IDC_SD_FILE, NULL, NULL);
+    HWND bb = CreateWindowW(L"BUTTON", L"Examinar...", WS_CHILD | WS_VISIBLE | BS_OWNERDRAW, pad + inner_w - bw1 - bw2 - 6, cy - 2, bw1, (int)lround(26.0 * dpi_scale), dlg, (HMENU)IDC_SD_BROWSE, NULL, NULL);
+    HWND bc = CreateWindowW(L"BUTTON", L"Quitar", WS_CHILD | WS_VISIBLE | BS_OWNERDRAW, pad + inner_w - bw2, cy - 2, bw2, (int)lround(26.0 * dpi_scale), dlg, (HMENU)IDC_SD_CLEAR, NULL, NULL); cy += (int)lround(38.0 * dpi_scale);
 
     HWND l3 = CreateWindowW(L"STATIC", L"Meta diaria (minutos, 1–1440):", WS_CHILD | WS_VISIBLE, pad, cy, (int)lround(200.0 * dpi_scale), (int)lround(18.0 * dpi_scale), dlg, NULL, NULL, NULL);
     wchar_t mbuf[16]; swprintf(mbuf, 16, L"%d", st.result.target_minutes);
-    st.ed_mins = CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", mbuf, WS_CHILD | WS_VISIBLE | ES_NUMBER | ES_CENTER, pad + (int)lround(206.0 * dpi_scale), cy - 2, (int)lround(72.0 * dpi_scale), (int)lround(24.0 * dpi_scale), dlg, (HMENU)IDC_SD_MINS, NULL, NULL); cy += (int)lround(40.0 * dpi_scale);
+    st.ed_mins = CreateWindowExW(0, L"EDIT", mbuf, WS_CHILD | WS_VISIBLE | ES_NUMBER | ES_CENTER, pad + (int)lround(210.0 * dpi_scale), cy, (int)lround(64.0 * dpi_scale), (int)lround(18.0 * dpi_scale), dlg, (HMENU)IDC_SD_MINS, NULL, NULL); cy += (int)lround(40.0 * dpi_scale);
 
-    HWND okb = CreateWindowW(L"BUTTON", L"Guardar", WS_CHILD | WS_VISIBLE | BS_DEFPUSHBUTTON, pad + inner_w - (int)lround(176.0 * dpi_scale), cy, (int)lround(84.0 * dpi_scale), (int)lround(28.0 * dpi_scale), dlg, (HMENU)IDOK, NULL, NULL);
-    HWND cnb = CreateWindowW(L"BUTTON", L"Cancelar", WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON, pad + inner_w - (int)lround(84.0 * dpi_scale), cy, (int)lround(84.0 * dpi_scale), (int)lround(28.0 * dpi_scale), dlg, (HMENU)IDCANCEL, NULL, NULL);
+    HWND okb = CreateWindowW(L"BUTTON", L"Guardar", WS_CHILD | WS_VISIBLE | BS_OWNERDRAW, pad + inner_w - (int)lround(176.0 * dpi_scale), cy, (int)lround(84.0 * dpi_scale), (int)lround(28.0 * dpi_scale), dlg, (HMENU)IDOK, NULL, NULL);
+    HWND cnb = CreateWindowW(L"BUTTON", L"Cancelar", WS_CHILD | WS_VISIBLE | BS_OWNERDRAW, pad + inner_w - (int)lround(84.0 * dpi_scale), cy, (int)lround(84.0 * dpi_scale), (int)lround(28.0 * dpi_scale), dlg, (HMENU)IDCANCEL, NULL, NULL);
+    ui_subclass_hover_button(bb);
+    ui_subclass_hover_button(bc);
+    ui_subclass_hover_button(okb);
+    ui_subclass_hover_button(cnb);
 
     HWND all[] = { l1, st.ed_name, l2, st.ed_file, bb, bc, l3, st.ed_mins, okb, cnb };
     for (size_t i = 0; i < sizeof(all) / sizeof(all[0]); i++) SendMessageW(all[i], WM_SETFONT, (WPARAM)font, TRUE);

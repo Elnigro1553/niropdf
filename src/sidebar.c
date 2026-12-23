@@ -1,4 +1,5 @@
 #include "sidebar.h"
+#include "ui_chrome.h"
 #include <commctrl.h>
 
 #define MAX_THUMB_CACHE 16
@@ -28,6 +29,7 @@ struct SidebarState {
     int width_px;
     int active_tab; /* 0 = Índice, 1 = Miniaturas */
     bool outline_loaded;
+    bool has_outline_items;
     int32_t page_count;
     int32_t current_page;
     int thumb_scroll_y;
@@ -99,12 +101,15 @@ static void ensure_outline_loaded(SidebarState *sb, PdfEngineState *eng) {
     SendMessageW(sb->tree, WM_SETREDRAW, FALSE, 0);
     TreeView_DeleteAllItems(sb->tree);
     PdfOutlineNode *root = pdf_engine_load_outline(eng);
+    sb->has_outline_items = (root != NULL);
     if (root) {
         populate_tree_recursive(sb->tree, TVI_ROOT, root);
         pdf_engine_free_outline(root);
     }
     SendMessageW(sb->tree, WM_SETREDRAW, TRUE, 0);
+    ShowWindow(sb->tree, (sb->active_tab == 0 && sb->has_outline_items) ? SW_SHOW : SW_HIDE);
     InvalidateRect(sb->tree, NULL, TRUE);
+    InvalidateRect(sb->host, NULL, FALSE);
 }
 
 static void update_thumb_scrollbar(SidebarState *sb) {
@@ -321,6 +326,17 @@ static LRESULT CALLBACK SidebarHostProc(HWND hwnd, UINT msg, WPARAM wParam, LPAR
             DrawTextW(hdc, L"Índice", -1, &r0, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
             SetTextColor(hdc, sb->active_tab == 1 ? pal.btn_active_fg : pal.text_secondary);
             DrawTextW(hdc, L"Miniaturas", -1, &r1, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+
+            /* Empty bookmarks state message */
+            if (sb->active_tab == 0 && sb->outline_loaded && !sb->has_outline_items) {
+                RECT body_rc = { 0, tab_h, w - 1, rc.bottom };
+                HBRUSH bbg = CreateSolidBrush(pal.sidebar_bg);
+                FillRect(hdc, &body_rc, bbg);
+                DeleteObject(bbg);
+                RECT msg_rc = { 16, tab_h + 24, w - 17, rc.bottom - 16 };
+                SetTextColor(hdc, pal.text_secondary);
+                DrawTextW(hdc, L"Este documento no contiene índice.", -1, &msg_rc, DT_CENTER | DT_TOP | DT_WORDBREAK);
+            }
             SelectObject(hdc, oldf);
 
             EndPaint(hwnd, &ps);
@@ -339,7 +355,7 @@ static LRESULT CALLBACK SidebarHostProc(HWND hwnd, UINT msg, WPARAM wParam, LPAR
                     if (new_tab == 0) {
                         clear_thumb_cache(sb); /* Free thumbnail HBITMAPs immediately */
                         ShowWindow(sb->thumbs, SW_HIDE);
-                        ShowWindow(sb->tree, SW_SHOW);
+                        ShowWindow(sb->tree, sb->has_outline_items ? SW_SHOW : SW_HIDE);
                     } else {
                         ShowWindow(sb->tree, SW_HIDE);
                         ShowWindow(sb->thumbs, SW_SHOW);
@@ -428,7 +444,7 @@ void sidebar_set_visible(SidebarState *sb, bool visible, PdfEngineState *eng, in
         if (eng && pdf_engine_is_open(eng)) {
             ensure_outline_loaded(sb, eng);
         }
-        ShowWindow(sb->tree, sb->active_tab == 0 ? SW_SHOW : SW_HIDE);
+        ShowWindow(sb->tree, (sb->active_tab == 0 && sb->has_outline_items) ? SW_SHOW : SW_HIDE);
         ShowWindow(sb->thumbs, sb->active_tab == 1 ? SW_SHOW : SW_HIDE);
         if (sb->active_tab == 1) {
             update_thumb_scrollbar(sb);
@@ -470,6 +486,8 @@ void sidebar_apply_theme(SidebarState *sb, ReadingTheme theme) {
     TreeView_SetBkColor(sb->tree, pal.sidebar_bg);
     TreeView_SetTextColor(sb->tree, pal.text_primary);
     TreeView_SetLineColor(sb->tree, pal.border_line);
+    ui_apply_dark_scrollbars(sb->tree, theme);
+    ui_apply_dark_scrollbars(sb->thumbs, theme);
     clear_thumb_cache(sb);
     InvalidateRect(sb->host, NULL, TRUE);
     InvalidateRect(sb->tree, NULL, TRUE);
@@ -480,6 +498,7 @@ void sidebar_set_document(SidebarState *sb, PdfEngineState *eng, int32_t page_co
     if (!sb) return;
     clear_thumb_cache(sb);
     sb->outline_loaded = false;
+    sb->has_outline_items = false;
     sb->page_count = page_count;
     sb->current_page = current_page;
     sb->thumb_scroll_y = 0;
@@ -495,6 +514,7 @@ void sidebar_clear_document(SidebarState *sb) {
     if (!sb) return;
     clear_thumb_cache(sb);
     sb->outline_loaded = false;
+    sb->has_outline_items = false;
     sb->page_count = 0;
     sb->current_page = 0;
     sb->thumb_scroll_y = 0;

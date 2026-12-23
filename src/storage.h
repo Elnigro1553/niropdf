@@ -19,6 +19,7 @@ typedef struct HistoryEntry {
     ZoomMode zoom_mode;
     double zoom;
     int32_t rotation_steps;
+    char last_opened_utc[32];
 } HistoryEntry;
 
 typedef struct AppendixEntry {
@@ -42,7 +43,9 @@ void storage_save_settings(const AppSettings *settings);
 int32_t storage_load_history(HistoryEntry *out_entries, int32_t max_entries);
 bool storage_get_history_entry(const wchar_t *file_path, HistoryEntry *out_entry);
 void storage_upsert_history(const HistoryEntry *entry);
+void storage_remove_history(const wchar_t *file_path);
 void storage_clear_history(void);
+void storage_format_relative_utc(const char *iso_utc, wchar_t *out, size_t cap);
 
 int32_t storage_load_appendices(const wchar_t *file_path, AppendixEntry *out_entries, int32_t max_entries);
 void storage_save_appendices(const wchar_t *file_path, const AppendixEntry *entries, int32_t count);
