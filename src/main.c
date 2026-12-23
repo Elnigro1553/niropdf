@@ -62,6 +62,9 @@
 #define IDT_SEARCH_DEBOUNCE  3006
 #define IDT_FREE_BACKBUF     3007
 
+/* Single-instance IPC message tag */
+#define NIRO_COPYDATA_OPEN_PDF ((ULONG_PTR)0x4E504446u) /* "NPDF" */
+
 /* Chrome dimensions (logical DIPs) */
 #define TABBAR_H    32
 #define TOOLBAR_H   40
@@ -784,7 +787,33 @@ static void switch_to_tab(AppState *app, int32_t new_idx) {
     int32_t pc = 0;
     float p0w = 612.0f, p0h = 792.0f;
     wchar_t err[256] = {0};
-    if (!pdf_engine_open(app->engine, tab->file_path, &pc, &p0w, &p0h, err, 256)) {
+    bool needs_pw = false;
+    bool opened = pdf_engine_open_ex(app->engine, tab->file_path, NULL, &pc, &p0w, &p0h, &needs_pw, err, 256);
+
+    if (!opened && needs_pw) {
+        int attempt = 0;
+        while (!opened && needs_pw) {
+            wchar_t pw_w[256] = {0};
+            if (!ui_prompt_password(app->hwnd, tab->file_name, attempt > 0, pw_w, 256, app->theme, app->ui_font, app->dpi_scale)) {
+                SecureZeroMemory(pw_w, sizeof(pw_w));
+                tabs_remove(&app->tabs, new_idx);
+                switch_to_tab(app, app->tabs.count > 0 ? app->tabs.active_index : -1);
+                return;
+            }
+            char *pw_u8 = niro_wide_to_utf8(pw_w);
+            SecureZeroMemory(pw_w, sizeof(pw_w));
+            err[0] = L'\0';
+            needs_pw = false;
+            opened = pdf_engine_open_ex(app->engine, tab->file_path, pw_u8, &pc, &p0w, &p0h, &needs_pw, err, 256);
+            if (pw_u8) {
+                SecureZeroMemory(pw_u8, strlen(pw_u8));
+                free(pw_u8);
+            }
+            attempt++;
+        }
+    }
+
+    if (!opened) {
         MessageBoxW(app->hwnd, err[0] ? err : L"No se pudo reabrir el archivo PDF.", NIRO_APP_NAME, MB_OK | MB_ICONWARNING);
         tabs_remove(&app->tabs, new_idx);
         switch_to_tab(app, app->tabs.count > 0 ? app->tabs.active_index : -1);
@@ -2919,6 +2948,25 @@ static LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM l
             return 0;
         }
 
+        case WM_COPYDATA: {
+            const COPYDATASTRUCT *cds = (const COPYDATASTRUCT *)lParam;
+            if (cds && cds->dwData == NIRO_COPYDATA_OPEN_PDF && cds->lpData && cds->cbData >= sizeof(wchar_t)) {
+                wchar_t incoming[MAX_PATH * 2] = {0};
+                size_t copy_bytes = cds->cbData;
+                size_t max_bytes = sizeof(incoming) - sizeof(wchar_t);
+                if (copy_bytes > max_bytes) copy_bytes = max_bytes;
+                memcpy(incoming, cds->lpData, copy_bytes);
+                incoming[MAX_PATH * 2 - 1] = L'\0';
+                if (IsIconic(hwnd)) ShowWindow(hwnd, SW_RESTORE);
+                SetForegroundWindow(hwnd);
+                if (incoming[0] && GetFileAttributesW(incoming) != INVALID_FILE_ATTRIBUTES) {
+                    open_pdf_path(app, incoming);
+                }
+                return TRUE;
+            }
+            return FALSE;
+        }
+
         case WM_DESTROY:
             KillTimer(hwnd, IDT_DEFERRED_PAINT);
             KillTimer(hwnd, IDT_STATUS_MEM);
@@ -3131,6 +3179,27 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPWSTR lpCmdLi
     }
 
     enable_dpi_awareness();
+
+    /* Single-instance forwarding: open new PDFs as a tab in the existing window */
+    HWND existing = FindWindowW(L"NiroPdfNativeWnd", NULL);
+    if (existing) {
+        if (argv && argc >= 2 && GetFileAttributesW(argv[1]) != INVALID_FILE_ATTRIBUTES) {
+            wchar_t full_path[MAX_PATH * 2] = {0};
+            if (GetFullPathNameW(argv[1], MAX_PATH * 2, full_path, NULL) == 0) {
+                wcsncpy_s(full_path, MAX_PATH * 2, argv[1], _TRUNCATE);
+            }
+            COPYDATASTRUCT cds;
+            cds.dwData = NIRO_COPYDATA_OPEN_PDF;
+            cds.cbData = (DWORD)((wcslen(full_path) + 1) * sizeof(wchar_t));
+            cds.lpData = full_path;
+            SendMessageW(existing, WM_COPYDATA, 0, (LPARAM)&cds);
+        } else {
+            if (IsIconic(existing)) ShowWindow(existing, SW_RESTORE);
+            SetForegroundWindow(existing);
+        }
+        if (argv) LocalFree(argv);
+        return 0;
+    }
 
     AppState app;
     memset(&app, 0, sizeof(app));

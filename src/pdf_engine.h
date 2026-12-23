@@ -27,6 +27,16 @@ PdfEngineState *pdf_engine_create(size_t store_limit_bytes);
 void pdf_engine_destroy(PdfEngineState *eng);
 
 bool pdf_engine_open(PdfEngineState *eng, const wchar_t *path_w, int32_t *out_page_count, float *out_p0_w, float *out_p0_h, wchar_t *err_buf, size_t err_cap);
+bool pdf_engine_open_ex(
+    PdfEngineState *eng,
+    const wchar_t *path_w,
+    const char *password_utf8,
+    int32_t *out_page_count,
+    float *out_p0_w,
+    float *out_p0_h,
+    bool *out_needs_password,
+    wchar_t *err_buf,
+    size_t err_cap);
 void pdf_engine_close(PdfEngineState *eng);
 bool pdf_engine_is_open(const PdfEngineState *eng);
 int32_t pdf_engine_page_count(const PdfEngineState *eng);

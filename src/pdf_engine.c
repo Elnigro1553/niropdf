@@ -473,15 +473,18 @@ static void close_unlocked(PdfEngineState *eng) {
     init_mu_context(eng);
 }
 
-bool pdf_engine_open(
+bool pdf_engine_open_ex(
     PdfEngineState *eng,
     const wchar_t *path_w,
+    const char *password_utf8,
     int32_t *out_page_count,
     float *out_p0_w,
     float *out_p0_h,
+    bool *out_needs_password,
     wchar_t *err_buf,
     size_t err_cap)
 {
+    if (out_needs_password) *out_needs_password = false;
     if (!eng || !path_w || !*path_w)
         return false;
 
@@ -499,11 +502,15 @@ bool pdf_engine_open(
     int count = 0;
     float p0w = 612.0f, p0h = 792.0f;
     char err_u8[256] = {0};
+    bool needs_pw = false;
 
     fz_try(eng->ctx) {
         doc = fz_open_document(eng->ctx, path_u8);
         if (fz_needs_password(eng->ctx, doc)) {
-            fz_throw(eng->ctx, FZ_ERROR_GENERIC, "PDF protegido con contraseña.");
+            if (!password_utf8 || !password_utf8[0] || !fz_authenticate_password(eng->ctx, doc, password_utf8)) {
+                needs_pw = true;
+                fz_throw(eng->ctx, FZ_ERROR_GENERIC, "PDF protegido con contraseña.");
+            }
         }
         count = fz_count_pages(eng->ctx, doc);
         if (count <= 0) {
@@ -530,6 +537,7 @@ bool pdf_engine_open(
     free(path_u8);
 
     if (!doc) {
+        if (out_needs_password) *out_needs_password = needs_pw;
         if (err_buf && err_cap) {
             wchar_t *ew = niro_utf8_to_wide(err_u8);
             swprintf(err_buf, err_cap, L"%s", ew ? ew : L"No se pudo abrir el PDF.");
@@ -548,6 +556,18 @@ bool pdf_engine_open(
     pdf_purge_all_caches(eng);
     UI_UNLOCK(eng);
     return true;
+}
+
+bool pdf_engine_open(
+    PdfEngineState *eng,
+    const wchar_t *path_w,
+    int32_t *out_page_count,
+    float *out_p0_w,
+    float *out_p0_h,
+    wchar_t *err_buf,
+    size_t err_cap)
+{
+    return pdf_engine_open_ex(eng, path_w, NULL, out_page_count, out_p0_w, out_p0_h, NULL, err_buf, err_cap);
 }
 
 void pdf_engine_close(PdfEngineState *eng) {

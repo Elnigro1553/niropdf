@@ -22,7 +22,10 @@ Lector de PDF nativo en **C puro (C17)** + **Win32 GDI** + **MuPDF 1.28.7 *strip
 - **Pantalla de Inicio con scroll y progreso de lectura completo:** bienvenida (`v2.0.0 Native C`, **`Asociar .pdf`**, **`↻ Buscar actualizaciones`**, **`Continuar:`**), **Documentos recientes** (`history.json` con barra de progreso, píldora `Pág. X / Y · %`, fecha relativa, `✕` individual y **`Limpiar historial`**) y **Sesiones de lectura** (`sessions.json` con estado, PDF vinculado, tiempo hoy + acumulado y barra de progreso).
 - **Dos modos de vista** (`settings.json`): **Individual** (defecto) y **Continuo** (`Ctrl+M`).
 - **Pestañas múltiples** (hibernación total con `HeapDestroy` + restauración de sesión `open_tabs.json`), **Apéndices en ventana flotante** (`Ctrl+Shift+A`, doble buffer, `Fijar`), **Panel lateral** (`F12`/`Ctrl+B`, Índice + Miniaturas LRU-16), **Temas Claro / Sepia / Oscuro** (filtros **SSE2**), selección/copiado (`Ctrl+C`), enlaces clicables, historial de saltos (`Alt+←/→`), rotación (`Ctrl+L`/`R`), pantalla completa (`F11`).
-- **Empaquetado:** instalador Inno Setup (`installer/NiroPdfNative.iss`) y ZIP portable (`scripts/package_portable.ps1`).
+- **Empaquetado:** instalador Inno Setup (`installer/NiroPdfNative.iss`), ZIP portable (`scripts/package_portable.ps1`) y compilación automática en GitHub Actions (`.github/workflows/build.yml`).
+- **Calidad y seguridad:** instancia única (`WM_COPYDATA` para abrir nuevos `.pdf` en pestañas de la misma ventana), soporte de **PDFs protegidos con contraseña**, detección automática de Visual Studio vía `vswhere.exe`, mitigaciones MSVC (`/GS`, `/guard:cf`, `/DYNAMICBASE`, `/NXCOMPAT`, `/HIGHENTROPYVA`, `/CETCOMPAT`) y licencia **AGPL-3.0** (`LICENSE`, `THIRD_PARTY_NOTICES.md`).
+
+> **Nota sobre Windows SmartScreen:** Al no contar con certificado comercial de firma de código, Windows puede mostrar un aviso de *editor desconocido* al ejecutar el `.exe` descargado. Puedes hacer clic derecho en el archivo → *Propiedades* → **Desbloquear**, o pulsar *Más información → Ejecutar de todas formas*.
 
 ## Benchmark real — `83800_spa_merged.pdf` (4,266 páginas, 40.06 MB, 22,602 objetos xref, búsqueda `"jesus"`)
 

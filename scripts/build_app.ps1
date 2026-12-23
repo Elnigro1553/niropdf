@@ -1,3 +1,7 @@
+param(
+    [string]$OutExePath = ""
+)
+
 $ErrorActionPreference = "Stop"
 
 $root = Split-Path -Parent $PSScriptRoot
@@ -5,17 +9,45 @@ $muDir = Join-Path $root "thirdparty\mupdf-1.28.7-source"
 $srcDir = Join-Path $root "src"
 $buildDir = Join-Path $root "build"
 $objDir = Join-Path $buildDir "obj_app"
-$outExe = Join-Path $buildDir "niropdf.exe"
-$vcvars = "C:\Program Files (x86)\Microsoft Visual Studio\2022\BuildTools\VC\Auxiliary\Build\vcvars64.bat"
+$outExe = if ($OutExePath) {
+    if ([System.IO.Path]::IsPathRooted($OutExePath)) { $OutExePath } else { Join-Path $root $OutExePath }
+} else {
+    Join-Path $buildDir "niropdf.exe"
+}
+
+function Find-VcVars64 {
+    $vswhere = Join-Path ${env:ProgramFiles(x86)} "Microsoft Visual Studio\Installer\vswhere.exe"
+    if (Test-Path $vswhere) {
+        $inst = & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath 2>$null
+        if ($inst) {
+            $cand = Join-Path ($inst | Select-Object -First 1).Trim() "VC\Auxiliary\Build\vcvars64.bat"
+            if (Test-Path $cand) { return $cand }
+        }
+    }
+    $fallbacks = @(
+        "C:\Program Files\Microsoft Visual Studio\2022\Enterprise\VC\Auxiliary\Build\vcvars64.bat",
+        "C:\Program Files\Microsoft Visual Studio\2022\Professional\VC\Auxiliary\Build\vcvars64.bat",
+        "C:\Program Files\Microsoft Visual Studio\2022\Community\VC\Auxiliary\Build\vcvars64.bat",
+        "C:\Program Files (x86)\Microsoft Visual Studio\2022\BuildTools\VC\Auxiliary\Build\vcvars64.bat"
+    )
+    foreach ($f in $fallbacks) {
+        if (Test-Path $f) { return $f }
+    }
+    throw "No se encontro vcvars64.bat. Instala Visual Studio 2022 (o Build Tools) con C++ x64."
+}
+
+$vcvars = Find-VcVars64
+Write-Host "Using MSVC environment: $vcvars"
 
 New-Item -ItemType Directory -Path $objDir -Force | Out-Null
+New-Item -ItemType Directory -Path (Split-Path -Parent $outExe) -Force | Out-Null
 
 $cFiles = Get-ChildItem $srcDir -Filter "*.c" | Sort-Object Name | ForEach-Object { "`"$($_.FullName)`"" }
 $rspPath = Join-Path $buildDir "app.rsp"
 $lines = @(
     "/nologo",
     "/TC", "/std:c17", "/utf-8", "/W4", "/wd4996", "/wd4200", "/wd4100",
-    "/MT", "/O2", "/Oi", "/Gy", "/GL", "/MP",
+    "/MT", "/O2", "/Oi", "/Gy", "/GL", "/GS", "/guard:cf", "/MP",
     "/DNDEBUG", "/DWIN64", "/DUNICODE", "/D_UNICODE",
     "/I`"$srcDir`"",
     "/I`"$muDir\include`"",
@@ -34,6 +66,11 @@ $linkLines = @(
     "/LTCG",
     "/OPT:REF",
     "/OPT:ICF",
+    "/GUARD:CF",
+    "/DYNAMICBASE",
+    "/NXCOMPAT",
+    "/HIGHENTROPYVA",
+    "/CETCOMPAT",
     "/OUT:`"$outExe`"",
     "`"$objDir\*.obj`"",
     "`"$resFile`"",
@@ -58,6 +95,8 @@ link.exe @"$linkRsp"
 if errorlevel 1 exit /b 1
 echo === DEPENDENTS ===
 dumpbin.exe /nologo /dependents "$outExe"
+echo === HARDENING ===
+dumpbin.exe /nologo /headers "$outExe" | findstr /I "DLL characteristics Guard"
 "@
 [System.IO.File]::WriteAllText($batPath, $bat, [System.Text.Encoding]::ASCII)
 

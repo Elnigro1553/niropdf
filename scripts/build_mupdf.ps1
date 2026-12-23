@@ -4,7 +4,30 @@ $root = Split-Path -Parent $PSScriptRoot
 $muDir = Join-Path $root "thirdparty\mupdf-1.28.7-source"
 $buildDir = Join-Path $root "build"
 $objRoot = Join-Path $buildDir "obj_mupdf"
-$vcvars = "C:\Program Files (x86)\Microsoft Visual Studio\2022\BuildTools\VC\Auxiliary\Build\vcvars64.bat"
+
+function Find-VcVars64 {
+    $vswhere = Join-Path ${env:ProgramFiles(x86)} "Microsoft Visual Studio\Installer\vswhere.exe"
+    if (Test-Path $vswhere) {
+        $inst = & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath 2>$null
+        if ($inst) {
+            $cand = Join-Path ($inst | Select-Object -First 1).Trim() "VC\Auxiliary\Build\vcvars64.bat"
+            if (Test-Path $cand) { return $cand }
+        }
+    }
+    $fallbacks = @(
+        "C:\Program Files\Microsoft Visual Studio\2022\Enterprise\VC\Auxiliary\Build\vcvars64.bat",
+        "C:\Program Files\Microsoft Visual Studio\2022\Professional\VC\Auxiliary\Build\vcvars64.bat",
+        "C:\Program Files\Microsoft Visual Studio\2022\Community\VC\Auxiliary\Build\vcvars64.bat",
+        "C:\Program Files (x86)\Microsoft Visual Studio\2022\BuildTools\VC\Auxiliary\Build\vcvars64.bat"
+    )
+    foreach ($f in $fallbacks) {
+        if (Test-Path $f) { return $f }
+    }
+    throw "No se encontro vcvars64.bat. Instala Visual Studio 2022 (o Build Tools) con C++ x64."
+}
+
+$vcvars = Find-VcVars64
+Write-Host "Using MSVC environment: $vcvars"
 
 if (-not (Test-Path (Join-Path $muDir "include\mupdf\fitz.h"))) {
     throw "MuPDF source not found at $muDir. Run scripts/fetch_mupdf.ps1 first."

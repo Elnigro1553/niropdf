@@ -31,4 +31,14 @@ HWND ui_create_tooltip(HWND parent);
 void ui_add_tooltip(HWND tip, HWND ctrl, const wchar_t *text);
 bool ui_register_pdf_association(wchar_t *out_msg, size_t cap);
 
+bool ui_prompt_password(
+    HWND owner,
+    const wchar_t *file_name,
+    bool wrong_attempt,
+    wchar_t *out_pass,
+    size_t out_cap,
+    ReadingTheme theme,
+    HFONT font,
+    double dpi_scale);
+
 #endif /* NIRO_UI_CHROME_H */
