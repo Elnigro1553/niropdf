@@ -1,0 +1,9 @@
+thirdparty/
+build/
+*.exe
+*.obj
+*.lib
+*.pdb
+*.ilk
+*.exp
+bench/*.pdf

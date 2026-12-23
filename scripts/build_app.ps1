@@ -1,0 +1,65 @@
+$ErrorActionPreference = "Stop"
+
+$root = Split-Path -Parent $PSScriptRoot
+$muDir = Join-Path $root "thirdparty\mupdf-1.28.7-source"
+$srcDir = Join-Path $root "src"
+$buildDir = Join-Path $root "build"
+$objDir = Join-Path $buildDir "obj_app"
+$outExe = Join-Path $buildDir "niropdf.exe"
+$vcvars = "C:\Program Files (x86)\Microsoft Visual Studio\2022\BuildTools\VC\Auxiliary\Build\vcvars64.bat"
+
+New-Item -ItemType Directory -Path $objDir -Force | Out-Null
+
+$cFiles = Get-ChildItem $srcDir -Filter "*.c" | Sort-Object Name | ForEach-Object { "`"$($_.FullName)`"" }
+$rspPath = Join-Path $buildDir "app.rsp"
+$lines = @(
+    "/nologo",
+    "/TC", "/std:c17", "/W4", "/wd4996", "/wd4200", "/wd4100",
+    "/MT", "/O2", "/Oi", "/Gy", "/GL", "/MP",
+    "/DNDEBUG", "/DWIN64", "/DUNICODE", "/D_UNICODE",
+    "/I`"$srcDir`"",
+    "/I`"$muDir\include`"",
+    "/Fo`"$objDir\\`"",
+    "/c"
+) + $cFiles
+[System.IO.File]::WriteAllLines($rspPath, $lines, [System.Text.Encoding]::ASCII)
+
+$linkRsp = Join-Path $buildDir "app_link.rsp"
+$linkLines = @(
+    "/nologo",
+    "/SUBSYSTEM:WINDOWS",
+    "/ENTRY:wWinMainCRTStartup",
+    "/LTCG",
+    "/OPT:REF",
+    "/OPT:ICF",
+    "/OUT:`"$outExe`"",
+    "`"$objDir\*.obj`"",
+    "`"$buildDir\libmupdf_stripped.lib`"",
+    "`"$buildDir\libthirdparty_stripped.lib`"",
+    "`"$buildDir\libresources_base14.lib`"",
+    "kernel32.lib", "user32.lib", "gdi32.lib", "comdlg32.lib",
+    "shell32.lib", "advapi32.lib", "psapi.lib"
+)
+[System.IO.File]::WriteAllLines($linkRsp, $linkLines, [System.Text.Encoding]::ASCII)
+
+$batPath = Join-Path $buildDir "build_app.bat"
+$bat = @"
+@echo off
+call "$vcvars" >nul
+if errorlevel 1 exit /b 1
+cl.exe @"$rspPath"
+if errorlevel 1 exit /b 1
+link.exe @"$linkRsp"
+if errorlevel 1 exit /b 1
+echo === DEPENDENTS ===
+dumpbin.exe /nologo /dependents "$outExe"
+"@
+[System.IO.File]::WriteAllText($batPath, $bat, [System.Text.Encoding]::ASCII)
+
+cmd.exe /c "`"$batPath`""
+if ($LASTEXITCODE -ne 0) {
+    throw "App build failed (exit $LASTEXITCODE)"
+}
+
+$exeMb = [Math]::Round((Get-Item $outExe).Length / 1MB, 2)
+Write-Host "=== BUILT $outExe ($exeMb MB) ==="
