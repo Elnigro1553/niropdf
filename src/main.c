@@ -37,13 +37,6 @@
 #define IDC_BTN_THEME      1016
 #define IDC_BTN_FULLSCREEN 1017
 
-#define IDC_EDIT_SEARCH    1020
-#define IDC_BTN_PREV_MATCH 1021
-#define IDC_BTN_NEXT_MATCH 1022
-#define IDC_BTN_MATCH_CASE 1023
-#define IDC_STATIC_MATCH   1024
-#define IDC_BTN_CLOSE_SCH  1025
-
 /* Context menu IDs */
 #define IDM_COPY_TEXT      2001
 #define IDM_MODE_SINGLE    2002
@@ -1148,7 +1141,7 @@ static void copy_selected_text(AppState *app) {
             }
         }
         CloseClipboard();
-        swprintf(app->status_override, 256, L"Texto copiado (%zu caracteres)", wcslen(txt));
+        swprintf(app->status_override, 256, i18n_tr(STR_STATUS_COPIED), wcslen(txt));
         invalidate_statusbar(app);
     }
     free(txt);
@@ -1289,7 +1282,7 @@ static void mark_current_page_as_appendix(AppState *app) {
     if (appendix_win_is_open(app->appendix_win)) {
         appendix_win_update(app->appendix_win, app->appendices, app->appendix_count, -1);
     }
-    swprintf(app->status_override, 256, L"Apéndice guardado: %s (Pág. %d)", ae.name, ae.start_page_index + 1);
+    swprintf(app->status_override, 256, i18n_tr(STR_STATUS_AP_SAVED), ae.name, ae.start_page_index + 1);
     invalidate_statusbar(app);
 }
 
@@ -1406,7 +1399,7 @@ static void show_quick_sessions_menu(AppState *app) {
         AppendMenuW(menu, MF_STRING, IDM_SESS_START_BASE + i, label);
     }
     AppendMenuW(menu, MF_SEPARATOR, 0, NULL);
-    AppendMenuW(menu, MF_STRING, IDM_SESS_NEW, L"+ Nueva sesión...");
+    AppendMenuW(menu, MF_STRING, IDM_SESS_NEW, i18n_tr(STR_HOME_NEW_SESSION));
     POINT pt = { app->status_sess_rc.left, app->status_sess_rc.top };
     ClientToScreen(app->hwnd, &pt);
     TrackPopupMenu(menu, TPM_LEFTALIGN | TPM_BOTTOMALIGN, pt.x, pt.y, 0, app->hwnd, NULL);
@@ -2180,10 +2173,10 @@ static LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM l
                     if (pdf_engine_hit_test_link(app->engine, pidx, px, py, &lnk)) {
                         SetCursor(LoadCursorW(NULL, IDC_HAND));
                         if (lnk.is_internal)
-                            swprintf(app->status_override, 256, L"Enlace interno → Página %d", lnk.target_page + 1);
+                            swprintf(app->status_override, 256, i18n_tr(STR_STATUS_LINK_INT), lnk.target_page + 1);
                         else {
                             wchar_t *uw = niro_utf8_to_wide(lnk.uri);
-                            swprintf(app->status_override, 256, L"Enlace externo → %s", uw ? uw : L"");
+                            swprintf(app->status_override, 256, i18n_tr(STR_STATUS_LINK_EXT), uw ? uw : L"");
                             free(uw);
                         }
                         invalidate_statusbar(app);

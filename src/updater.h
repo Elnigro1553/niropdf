@@ -2,8 +2,8 @@
 #define NIRO_UPDATER_H
 
 #include "common.h"
+#include "version.h"
 
-#define NIRO_VERSION_STR     L"2.0.0"
 #define WM_APP_UPDATE_RESULT (WM_APP + 20)
 
 typedef struct UpdateCheckResult {

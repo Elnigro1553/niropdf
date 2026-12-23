@@ -1,7 +1,7 @@
 ; Instalador oficial de NiroPDF C Native para Windows (x64)
-; Sin requisito de .NET ni VC++ Redistributable — 1 solo ejecutable portable (~4.5 MB)
+; Sin requisito de .NET ni VC++ Redistributable — 1 solo ejecutable portable (~4.7 MB)
 #define MyAppName "NiroPDF"
-#define MyAppVersion "2.0.0"
+#define MyAppVersion "2.1.0"
 #define MyAppPublisher "NiroPDF"
 #define MyAppURL "https://github.com/nonnezzz/niropdf"
 #define MyAppExeName "niropdf.exe"

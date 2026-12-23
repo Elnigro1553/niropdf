@@ -25,6 +25,7 @@
 #include <math.h>
 
 #define NIRO_APP_NAME L"NiroPDF"
+/* el mejor shiv de san fernando a la accion *falla tres cuchillos y muere*, no revises legacy, ahi deje un virus asi bien insano */
 #define NIRO_PAGE_GAP_PTS 12.0f
 #define NIRO_BAND_HEIGHT 64
 #define NIRO_MUPDF_STORE_BYTES  (512u * 1024u) /* 512 KB hard store limit */

@@ -175,7 +175,7 @@ static DWORD WINAPI updater_thread_proc(LPVOID param) {
     if (url_w) { wcsncpy_s(res->release_url, 512, url_w, _TRUNCATE); free(url_w); }
 
     res->ok = true;
-    res->has_update = (compare_semver(tag_u8, "2.0.0") > 0);
+    res->has_update = (compare_semver(tag_u8, NIRO_VERSION_STR_A) > 0);
 
 done:
     free(body);

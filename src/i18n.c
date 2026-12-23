@@ -69,6 +69,7 @@ static const wchar_t *const g_str_es[STR_COUNT] = {
     [STR_STATUS_PRINTED]           = L"Trabajo de impresión enviado.",
     [STR_STATUS_PRINT_FAIL]        = L"No se pudo imprimir el documento.",
     [STR_STATUS_CROP_TAG]          = L"Recorte",
+    [STR_STATUS_AP_SAVED]          = L"Apéndice guardado: %s (Pág. %d)",
 
     [STR_SEARCH_PLACEHOLDER]       = L"Buscar en el documento...",
 
@@ -193,6 +194,7 @@ static const wchar_t *const g_str_en[STR_COUNT] = {
     [STR_STATUS_PRINTED]           = L"Print job sent.",
     [STR_STATUS_PRINT_FAIL]        = L"Could not print document.",
     [STR_STATUS_CROP_TAG]          = L"Crop",
+    [STR_STATUS_AP_SAVED]          = L"Appendix saved: %s (p. %d)",
 
     [STR_SEARCH_PLACEHOLDER]       = L"Search in document...",
 
