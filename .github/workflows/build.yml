@@ -46,6 +46,10 @@ jobs:
           powershell -ExecutionPolicy Bypass -File scripts/build_app.ps1
           powershell -ExecutionPolicy Bypass -File scripts/package_portable.ps1
 
+      - name: Run automated self-tests (ASAN + Release)
+        run: |
+          powershell -ExecutionPolicy Bypass -File scripts/run_tests.ps1
+
       - name: Run smoke benchmark (4,096-page synthetic PDF)
         run: |
           powershell -ExecutionPolicy Bypass -File scripts/gen_bench_pdf.ps1

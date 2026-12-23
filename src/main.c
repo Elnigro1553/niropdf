@@ -9,6 +9,11 @@
 #include "sessions_ui.h"
 #include "ui_chrome.h"
 #include "updater.h"
+#include "i18n.h"
+#include "print_pdf.h"
+#include "home_ui.h"
+#include "search_overlay.h"
+#include "bench.h"
 #include <commdlg.h>
 #include <commctrl.h>
 #include <shellapi.h>
@@ -49,6 +54,7 @@
 #define IDM_ROT_RIGHT       2007
 #define IDM_AP_MARK         2008
 #define IDM_SESS_NEW        2009
+#define IDM_PRINT           2010
 #define IDM_AP_OPEN_BASE    2100
 #define IDM_AP_DEL_BASE     2200
 #define IDM_SESS_START_BASE 2300
@@ -70,24 +76,6 @@
 #define TOOLBAR_H   40
 #define STATUSBAR_H 30
 #define SPLITTER_W   5
-#define SEARCH_OV_W 396
-#define SEARCH_OV_H  42
-
-/* Hover hit-test IDs for Home screen */
-enum {
-    HOME_HIT_NONE = 0,
-    HOME_HIT_OPEN,
-    HOME_HIT_CONTINUE,
-    HOME_HIT_ASSOC_PDF,
-    HOME_HIT_UPDATE,
-    HOME_HIT_NEW_SESSION,
-    HOME_HIT_SESS_PLAY,
-    HOME_HIT_SESS_EDIT,
-    HOME_HIT_SESS_DEL,
-    HOME_HIT_CLEAR_HIST,
-    HOME_HIT_RECENT_CARD,
-    HOME_HIT_RECENT_DEL
-};
 
 typedef struct AppState {
     HWND hwnd;
@@ -95,9 +83,7 @@ typedef struct AppState {
     HFONT ui_font_bold;
     HFONT title_font;
     HBRUSH edit_bg_brush;
-    HBRUSH card_bg_brush;
     HWND tooltip;
-    HWND search_tooltip;
 
     /* Auto-released atomic viewport backbuffer (eliminates top-to-bottom tearing) */
     HDC vp_dc;
@@ -117,9 +103,8 @@ typedef struct AppState {
     /* Statusbar page navigation controls */
     HWND btn_prev_page, edit_page, lbl_total, btn_next_page;
 
-    /* Floating search overlay & controls */
-    HWND search_overlay;
-    HWND edit_search, btn_prev_match, btn_next_match, btn_match_case, lbl_match, btn_close_search;
+    /* Floating search overlay module */
+    SearchOverlay *search_ov;
     bool search_debounce_pending;
 
     PdfEngineState *engine;
@@ -428,15 +413,62 @@ static void update_controls_state(AppState *app) {
     for (size_t i = 0; i < sizeof(doc_btns) / sizeof(doc_btns[0]); i++) {
         EnableWindow(doc_btns[i], doc);
     }
-    SetWindowTextW(app->btn_view_mode, app->view_mode == VIEW_SINGLE_PAGE ? L"Individual" : L"Continuo");
-    SetWindowTextW(app->btn_theme, niro_theme_name(app->theme));
-    SetWindowTextW(app->btn_fullscreen, app->is_fullscreen ? L"Salir" : L"F11");
+    SetWindowTextW(app->btn_sidebar, i18n_tr(STR_TB_PANEL));
+    SetWindowTextW(app->btn_open, i18n_tr(STR_TB_OPEN));
+    SetWindowTextW(app->btn_fit_width, i18n_tr(STR_TB_FIT_WIDTH));
+    SetWindowTextW(app->btn_fit_page, i18n_tr(STR_TB_FIT_PAGE));
+    SetWindowTextW(app->btn_search, i18n_tr(STR_TB_SEARCH));
+    SetWindowTextW(app->btn_view_mode, app->view_mode == VIEW_SINGLE_PAGE ? i18n_tr(STR_TB_SINGLE) : i18n_tr(STR_TB_CONTINUOUS));
+    SetWindowTextW(app->btn_theme, i18n_theme_name(app->theme));
+    SetWindowTextW(app->btn_fullscreen, app->is_fullscreen ? i18n_tr(STR_TB_EXIT_FS) : L"F11");
 
     for (size_t i = 0; i < sizeof(doc_btns) / sizeof(doc_btns[0]); i++) InvalidateRect(doc_btns[i], NULL, FALSE);
     InvalidateRect(app->btn_open, NULL, FALSE);
     InvalidateRect(app->btn_theme, NULL, FALSE);
     InvalidateRect(app->btn_fullscreen, NULL, FALSE);
-    InvalidateRect(app->btn_match_case, NULL, FALSE);
+}
+
+static void rebuild_main_tooltips(AppState *app) {
+    if (app->tooltip) { DestroyWindow(app->tooltip); app->tooltip = NULL; }
+    app->tooltip = ui_create_tooltip(app->hwnd);
+    if (!app->tooltip) return;
+    ui_add_tooltip(app->tooltip, app->btn_sidebar,    i18n_tr(STR_TIP_PANEL));
+    ui_add_tooltip(app->tooltip, app->btn_open,       i18n_tr(STR_TIP_OPEN));
+    ui_add_tooltip(app->tooltip, app->btn_zoom_out,   i18n_tr(STR_TIP_ZOOM_OUT));
+    ui_add_tooltip(app->tooltip, app->btn_zoom_reset, i18n_tr(STR_TIP_ZOOM_RESET));
+    ui_add_tooltip(app->tooltip, app->btn_zoom_in,    i18n_tr(STR_TIP_ZOOM_IN));
+    ui_add_tooltip(app->tooltip, app->btn_fit_width,  i18n_tr(STR_TIP_FIT_WIDTH));
+    ui_add_tooltip(app->tooltip, app->btn_fit_page,   i18n_tr(STR_TIP_FIT_PAGE));
+    ui_add_tooltip(app->tooltip, app->btn_rot_left,   i18n_tr(STR_TIP_ROT_LEFT));
+    ui_add_tooltip(app->tooltip, app->btn_rot_right,  i18n_tr(STR_TIP_ROT_RIGHT));
+    ui_add_tooltip(app->tooltip, app->btn_view_mode,  i18n_tr(STR_TIP_VIEW_MODE));
+    ui_add_tooltip(app->tooltip, app->btn_search,     i18n_tr(STR_TIP_SEARCH));
+    ui_add_tooltip(app->tooltip, app->btn_theme,      i18n_tr(STR_TIP_THEME));
+    ui_add_tooltip(app->tooltip, app->btn_fullscreen, i18n_tr(STR_TIP_FULLSCREEN));
+    ui_add_tooltip(app->tooltip, app->btn_prev_page,  i18n_tr(STR_TIP_PREV_PAGE));
+    ui_add_tooltip(app->tooltip, app->edit_page,      i18n_tr(STR_TIP_EDIT_PAGE));
+    ui_add_tooltip(app->tooltip, app->btn_next_page,  i18n_tr(STR_TIP_NEXT_PAGE));
+}
+
+static void toggle_language(AppState *app) {
+    AppLanguage next = i18n_is_en() ? LANG_ES : LANG_EN;
+    i18n_set_language(next);
+    AppSettings s = { app->theme, app->default_view_mode, next };
+    storage_save_settings(&s);
+    update_controls_state(app);
+    rebuild_main_tooltips(app);
+    search_overlay_refresh_lang(app->search_ov);
+    InvalidateRect(app->hwnd, NULL, FALSE);
+}
+
+static void do_print_active(AppState *app) {
+    if (!has_doc(app)) return;
+    DocumentTab *tab = tabs_active(&app->tabs);
+    const wchar_t *title = tab ? tab->file_name : NIRO_APP_NAME;
+    if (print_pdf_document(app->hwnd, app->engine, title, app->current_page, app->rotation_steps)) {
+        wcscpy_s(app->status_override, 256, i18n_tr(STR_STATUS_PRINTED));
+        invalidate_statusbar(app);
+    }
 }
 
 static void clear_selection(AppState *app) {
@@ -574,40 +606,9 @@ static void layout_controls(AppState *app) {
     }
 
     /* Floating top-right Search Overlay card */
-    if (app->search_overlay) {
-        if (!app->is_fullscreen && app->search_bar_visible && has_doc(app)) {
-            RECT vr; get_viewport_rect(app, &vr);
-            int vw = vr.right - vr.left;
-            int ow = spx(app, SEARCH_OV_W);
-            if (ow > vw - spx(app, 24)) ow = vw - spx(app, 24);
-            if (ow < spx(app, 240)) ow = spx(app, 240);
-            int oh = spx(app, SEARCH_OV_H);
-            int ox = vr.right - ow - spx(app, 24);
-            int oy = vr.top + spx(app, 12);
-            if (ox < vr.left + spx(app, 8)) ox = vr.left + spx(app, 8);
-
-            SetWindowPos(app->search_overlay, HWND_TOP, ox, oy, ow, oh, SWP_SHOWWINDOW | SWP_NOACTIVATE);
-            int r = spx(app, 12);
-            SetWindowRgn(app->search_overlay, CreateRoundRectRgn(0, 0, ow + 1, oh + 1, r, r), TRUE);
-
-            /* Internal overlay layout */
-            int obh = spx(app, 26);
-            int oby = (oh - obh) / 2;
-            int rx = ow - spx(app, 8);
-            rx -= spx(app, 24); MoveWindow(app->btn_close_search, rx, oby, spx(app, 24), obh, TRUE); rx -= spx(app, 3);
-            rx -= spx(app, 28); MoveWindow(app->btn_match_case,   rx, oby, spx(app, 28), obh, TRUE); rx -= spx(app, 3);
-            rx -= spx(app, 24); MoveWindow(app->btn_next_match,   rx, oby, spx(app, 24), obh, TRUE); rx -= spx(app, 2);
-            rx -= spx(app, 24); MoveWindow(app->btn_prev_match,   rx, oby, spx(app, 24), obh, TRUE); rx -= spx(app, 6);
-            int lw = spx(app, 68);
-            MoveWindow(app->lbl_match, rx - lw, oby + spx(app, 5), lw, obh - spx(app, 6), TRUE);
-            int ex0 = spx(app, 32);
-            int ew = (rx - lw - spx(app, 10)) - ex0;
-            if (ew < spx(app, 60)) ew = spx(app, 60);
-            MoveWindow(app->edit_search, ex0, (oh - spx(app, 18)) / 2 + 1, ew, spx(app, 18), TRUE);
-            InvalidateRect(app->search_overlay, NULL, FALSE);
-        } else {
-            ShowWindow(app->search_overlay, SW_HIDE);
-        }
+    if (app->search_ov) {
+        RECT vr; get_viewport_rect(app, &vr);
+        search_overlay_layout(app->search_ov, vr, !app->is_fullscreen && app->search_bar_visible && has_doc(app));
     }
 }
 
@@ -618,13 +619,12 @@ static void toggle_search_bar(AppState *app, bool show) {
     app->search_bar_visible = show;
     layout_controls(app);
     if (show) {
-        SetFocus(app->edit_search);
-        SendMessageW(app->edit_search, EM_SETSEL, 0, -1);
+        search_overlay_focus_edit(app->search_ov);
     } else {
         search_client_clear(app->search);
         app->active_match = -1;
         app->jumped_to_first_match = false;
-        SetWindowTextW(app->lbl_match, L"");
+        search_overlay_set_status(app->search_ov, L"");
         SetFocus(app->hwnd);
     }
     InvalidateRect(app->btn_search, NULL, FALSE);
@@ -644,12 +644,13 @@ static void update_search_label(AppState *app) {
             swprintf(buf, 64, L"p.%d...", done);
     } else if (total == 0) {
         wchar_t q[16] = {0};
-        GetWindowTextW(app->edit_search, q, 16);
+        HWND ed = search_overlay_get_edit(app->search_ov);
+        if (ed) GetWindowTextW(ed, q, 16);
         wcscpy_s(buf, 64, q[0] ? L"0 / 0" : L"");
     } else {
         swprintf(buf, 64, L"%d / %d", app->active_match + 1, total);
     }
-    SetWindowTextW(app->lbl_match, buf);
+    search_overlay_set_status(app->search_ov, buf);
 }
 
 static void jump_to_match(AppState *app, int32_t index) {
@@ -691,11 +692,12 @@ static void jump_to_match(AppState *app, int32_t index) {
 static void execute_search(AppState *app) {
     if (!has_doc(app)) return;
     wchar_t q[256] = {0};
-    GetWindowTextW(app->edit_search, q, 256);
+    HWND ed = search_overlay_get_edit(app->search_ov);
+    if (ed) GetWindowTextW(ed, q, 256);
     if (!q[0]) {
         search_client_clear(app->search);
         app->active_match = -1;
-        SetWindowTextW(app->lbl_match, L"");
+        search_overlay_set_status(app->search_ov, L"");
         invalidate_viewport(app);
         return;
     }
@@ -754,7 +756,7 @@ static void switch_to_tab(AppState *app, int32_t new_idx) {
     app->jumped_to_first_match = false;
     if (app->search_bar_visible) {
         app->search_bar_visible = false;
-        SetWindowTextW(app->lbl_match, L"");
+        search_overlay_set_status(app->search_ov, L"");
     }
     app->status_override[0] = L'\0';
 
@@ -922,7 +924,7 @@ static void prompt_open_pdf(AppState *app) {
 static void set_view_mode(AppState *app, ViewMode mode) {
     app->view_mode = mode;
     app->default_view_mode = mode;
-    AppSettings s = { app->theme, app->default_view_mode };
+    AppSettings s = { app->theme, app->default_view_mode, i18n_get_setting() };
     storage_save_settings(&s);
 
     DocumentTab *tab = tabs_active(&app->tabs);
@@ -946,26 +948,16 @@ static void set_view_mode(AppState *app, ViewMode mode) {
 
 static void cycle_theme(AppState *app) {
     app->theme = (ReadingTheme)(((int)app->theme + 1) % 3);
-    AppSettings s = { app->theme, app->default_view_mode };
+    AppSettings s = { app->theme, app->default_view_mode, i18n_get_setting() };
     storage_save_settings(&s);
 
     if (app->edit_bg_brush) DeleteObject(app->edit_bg_brush);
-    if (app->card_bg_brush) DeleteObject(app->card_bg_brush);
     ThemePalette pal = niro_get_palette(app->theme);
     app->edit_bg_brush = CreateSolidBrush(pal.input_bg);
-    app->card_bg_brush = CreateSolidBrush(pal.card_bg);
 
     apply_dwm_titlebar_theme(app->hwnd, app->theme);
     sidebar_apply_theme(app->sidebar, app->theme);
-    if (app->search_overlay) {
-        InvalidateRect(app->search_overlay, NULL, TRUE);
-        InvalidateRect(app->edit_search, NULL, TRUE);
-        InvalidateRect(app->lbl_match, NULL, TRUE);
-        InvalidateRect(app->btn_prev_match, NULL, FALSE);
-        InvalidateRect(app->btn_next_match, NULL, FALSE);
-        InvalidateRect(app->btn_match_case, NULL, FALSE);
-        InvalidateRect(app->btn_close_search, NULL, FALSE);
-    }
+    search_overlay_apply_theme(app->search_ov, app->theme);
     if (appendix_win_is_open(app->appendix_win))
         appendix_win_refresh_theme(app->appendix_win, app->theme);
     update_controls_state(app);
@@ -1125,7 +1117,7 @@ static void paint_tabbar(AppState *app, HDC hdc, int w) {
         home_act ? pal.card_bg : (home_hov ? pal.btn_hover : pal.surface_bg),
         home_act ? pal.btn_active_border : pal.border_line);
     SetTextColor(hdc, home_act ? pal.btn_active_fg : (home_hov ? pal.text_primary : pal.text_secondary));
-    DrawTextW(hdc, L"Inicio", -1, &hrc, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+    DrawTextW(hdc, i18n_tr(STR_HOME_TAB), -1, &hrc, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
     x += hw + spx(app, 4);
 
     /* Document tabs */
@@ -1332,381 +1324,40 @@ static void show_quick_sessions_menu(AppState *app) {
     DestroyMenu(menu);
 }
 
-/* --- Scrollable Home Screen (NiroPDF v1.0.3 stacked cards + full reading progress) --- */
-
-typedef struct HomeLayout {
-    RECT card_welcome;
-    RECT btn_open;
-    RECT btn_continue;
-    RECT btn_assoc_pdf;
-    RECT btn_update;
-
-    RECT card_sessions;
-    RECT btn_new_session;
-    RECT sess_row[NIRO_MAX_SESSIONS];
-    RECT sess_play[NIRO_MAX_SESSIONS];
-    RECT sess_edit[NIRO_MAX_SESSIONS];
-    RECT sess_del[NIRO_MAX_SESSIONS];
-
-    RECT card_recent;
-    RECT btn_clear_hist;
-    RECT rec_row[NIRO_MAX_HISTORY];
-    RECT rec_del[NIRO_MAX_HISTORY];
-
-    int content_h;
-} HomeLayout;
-
-static void compute_home_layout(const AppState *app, RECT vr, HomeLayout *hl) {
-    memset(hl, 0, sizeof(*hl));
-    int vw = vr.right - vr.left;
-    int cw = spx(app, 740);
-    if (cw > vw - spx(app, 48)) cw = vw - spx(app, 48);
-    if (cw < spx(app, 360)) cw = spx(app, 360);
-    int cx = vr.left + (vw - cw) / 2;
-    int pad = spx(app, 20);
-    int y = vr.top + spx(app, 24) - app->home_scroll_y;
-    int y0 = y;
-
-    /* 1. Welcome Card */
-    int w_h = spx(app, 128);
-    hl->card_welcome = (RECT){ cx, y, cx + cw, y + w_h };
-    hl->btn_update = (RECT){ cx + cw - pad - spx(app, 152), y + pad, cx + cw - pad, y + pad + spx(app, 28) };
-    hl->btn_assoc_pdf = (RECT){ hl->btn_update.left - spx(app, 8) - spx(app, 108), y + pad, hl->btn_update.left - spx(app, 8), y + pad + spx(app, 28) };
-    int by = y + spx(app, 76);
-    hl->btn_open = (RECT){ cx + pad, by, cx + pad + spx(app, 158), by + spx(app, 34) };
-    if (app->recent_count > 0) {
-        hl->btn_continue = (RECT){ cx + pad + spx(app, 170), by, cx + cw - pad, by + spx(app, 34) };
-    }
-    y += w_h + spx(app, 16);
-
-    /* 2. Reading Sessions Card */
-    int s_top = y;
-    int s_hdr_h = spx(app, 44);
-    int s_row_h = spx(app, 68);
-    int s_body_h = (app->session_count == 0) ? spx(app, 50) : (app->session_count * s_row_h + (app->session_count - 1) * spx(app, 8));
-    int s_h = s_hdr_h + s_body_h + pad;
-    hl->card_sessions = (RECT){ cx, s_top, cx + cw, s_top + s_h };
-    hl->btn_new_session = (RECT){ cx + cw - pad - spx(app, 120), s_top + spx(app, 12), cx + cw - pad, s_top + spx(app, 38) };
-
-    int sy = s_top + s_hdr_h + spx(app, 4);
-    for (int32_t i = 0; i < app->session_count; i++) {
-        RECT r = { cx + pad, sy, cx + cw - pad, sy + s_row_h };
-        hl->sess_row[i] = r;
-        int bcy = r.top + (s_row_h - spx(app, 28)) / 2;
-        hl->sess_del[i]  = (RECT){ r.right - spx(app, 36),  bcy, r.right - spx(app, 8),   bcy + spx(app, 28) };
-        hl->sess_edit[i] = (RECT){ r.right - spx(app, 68),  bcy, r.right - spx(app, 40),  bcy + spx(app, 28) };
-        hl->sess_play[i] = (RECT){ r.right - spx(app, 140), bcy, r.right - spx(app, 72),  bcy + spx(app, 28) };
-        sy += s_row_h + spx(app, 8);
-    }
-    y += s_h + spx(app, 16);
-
-    /* 3. Recent Documents Card */
-    int r_top = y;
-    int r_hdr_h = spx(app, 44);
-    int r_row_h = spx(app, 62);
-    int r_body_h = (app->recent_count == 0) ? spx(app, 50) : (app->recent_count * r_row_h + (app->recent_count - 1) * spx(app, 8));
-    int r_h = r_hdr_h + r_body_h + pad;
-    hl->card_recent = (RECT){ cx, r_top, cx + cw, r_top + r_h };
-    if (app->recent_count > 0) {
-        hl->btn_clear_hist = (RECT){ cx + cw - pad - spx(app, 124), r_top + spx(app, 12), cx + cw - pad, r_top + spx(app, 38) };
-    }
-
-    int ry = r_top + r_hdr_h + spx(app, 4);
-    for (int32_t i = 0; i < app->recent_count; i++) {
-        RECT r = { cx + pad, ry, cx + cw - pad, ry + r_row_h };
-        hl->rec_row[i] = r;
-        hl->rec_del[i] = (RECT){ r.right - spx(app, 34), r.top + spx(app, 10), r.right - spx(app, 10), r.top + spx(app, 34) };
-        ry += r_row_h + spx(app, 8);
-    }
-    y += r_h + spx(app, 28);
-
-    hl->content_h = (y - y0) + spx(app, 24);
+static void fill_home_view_data(const AppState *app, HomeViewData *d) {
+    memset(d, 0, sizeof(*d));
+    d->theme = app->theme;
+    d->dpi_scale = app->dpi_scale;
+    d->ui_font = app->ui_font;
+    d->ui_font_bold = app->ui_font_bold;
+    d->title_font = app->title_font;
+    d->recent = app->recent;
+    d->recent_count = app->recent_count;
+    d->sessions = app->sessions;
+    d->session_count = app->session_count;
+    d->active_session_idx = app->active_session_idx;
+    d->session_running = app->session_running;
+    d->home_scroll_y = app->home_scroll_y;
+    d->home_hover_kind = app->home_hover_kind;
+    d->home_hover_idx = app->home_hover_idx;
+    d->checking_update = app->checking_update;
 }
 
 static void home_hit_test(const AppState *app, int mx, int my, int *out_kind, int *out_idx) {
-    *out_kind = HOME_HIT_NONE;
-    *out_idx = -1;
     RECT vr; get_viewport_rect(app, &vr);
-    POINT screen_pt = { mx, my };
-    if (!PtInRect(&vr, screen_pt)) return;
-
-    /* Compute layout in viewport-local coords (0,0,vw,vh) matching backbuffer rendering */
-    RECT local_vr = { 0, 0, vr.right - vr.left, vr.bottom - vr.top };
-    POINT pt = { mx - vr.left, my - vr.top };
-    HomeLayout hl;
-    compute_home_layout(app, local_vr, &hl);
-
-    if (PtInRect(&hl.btn_open, pt)) { *out_kind = HOME_HIT_OPEN; return; }
-    if (app->recent_count > 0 && PtInRect(&hl.btn_continue, pt)) { *out_kind = HOME_HIT_CONTINUE; return; }
-    if (PtInRect(&hl.btn_assoc_pdf, pt)) { *out_kind = HOME_HIT_ASSOC_PDF; return; }
-    if (PtInRect(&hl.btn_update, pt)) { *out_kind = HOME_HIT_UPDATE; return; }
-    if (PtInRect(&hl.btn_new_session, pt)) { *out_kind = HOME_HIT_NEW_SESSION; return; }
-    if (app->recent_count > 0 && PtInRect(&hl.btn_clear_hist, pt)) { *out_kind = HOME_HIT_CLEAR_HIST; return; }
-
-    for (int32_t i = 0; i < app->session_count; i++) {
-        if (PtInRect(&hl.sess_del[i], pt))  { *out_kind = HOME_HIT_SESS_DEL;  *out_idx = i; return; }
-        if (PtInRect(&hl.sess_edit[i], pt)) { *out_kind = HOME_HIT_SESS_EDIT; *out_idx = i; return; }
-        if (PtInRect(&hl.sess_play[i], pt)) { *out_kind = HOME_HIT_SESS_PLAY; *out_idx = i; return; }
-    }
-    for (int32_t i = 0; i < app->recent_count; i++) {
-        if (PtInRect(&hl.rec_del[i], pt)) { *out_kind = HOME_HIT_RECENT_DEL;  *out_idx = i; return; }
-        if (PtInRect(&hl.rec_row[i], pt)) { *out_kind = HOME_HIT_RECENT_CARD; *out_idx = i; return; }
-    }
-}
-
-static void draw_progress_bar(HDC hdc, RECT bar_rc, double frac, COLORREF track_col, COLORREF fill_col) {
-    if (frac < 0.0) frac = 0.0;
-    if (frac > 1.0) frac = 1.0;
-    HBRUSH tb = CreateSolidBrush(track_col);
-    FillRect(hdc, &bar_rc, tb);
-    DeleteObject(tb);
-    int fw = (int)lround((double)(bar_rc.right - bar_rc.left) * frac);
-    if (fw > 0) {
-        RECT f = { bar_rc.left, bar_rc.top, bar_rc.left + fw, bar_rc.bottom };
-        HBRUSH fb = CreateSolidBrush(fill_col);
-        FillRect(hdc, &f, fb);
-        DeleteObject(fb);
-    }
+    HomeViewData d;
+    fill_home_view_data(app, &d);
+    *out_kind = home_ui_hit_test(&d, vr, mx, my, out_idx);
 }
 
 static void paint_home_screen(AppState *app, HDC hdc, RECT vr) {
-    ThemePalette pal = niro_get_palette(app->theme);
-    HBRUSH bg = CreateSolidBrush(pal.viewport_bg);
-    FillRect(hdc, &vr, bg);
-    DeleteObject(bg);
-
-    HomeLayout hl;
-    compute_home_layout(app, vr, &hl);
-    if (app->home_content_h != hl.content_h) {
-        app->home_content_h = hl.content_h;
+    HomeViewData d;
+    fill_home_view_data(app, &d);
+    int ch = home_ui_paint(&d, hdc, vr);
+    if (app->home_content_h != ch) {
+        app->home_content_h = ch;
         update_scrollbars(app);
     }
-
-    int saved_dc = SaveDC(hdc);
-    IntersectClipRect(hdc, vr.left, vr.top, vr.right, vr.bottom);
-    SetBkMode(hdc, TRANSPARENT);
-    int pad = spx(app, 20);
-    HFONT oldf = (HFONT)SelectObject(hdc, app->ui_font);
-
-    /* 1. Welcome Card */
-    draw_round_rect(hdc, hl.card_welcome, spx(app, 10), pal.card_bg, pal.border_line);
-    SelectObject(hdc, app->title_font);
-    RECT trc = { hl.card_welcome.left + pad, hl.card_welcome.top + spx(app, 14), hl.btn_assoc_pdf.left - spx(app, 12), hl.card_welcome.top + spx(app, 48) };
-    SetTextColor(hdc, pal.text_primary);
-    DrawTextW(hdc, L"NiroPDF", -1, &trc, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
-
-    SelectObject(hdc, app->ui_font);
-    RECT sub = { hl.card_welcome.left + pad, hl.card_welcome.top + spx(app, 46), hl.btn_assoc_pdf.left - spx(app, 12), hl.card_welcome.top + spx(app, 68) };
-    SetTextColor(hdc, pal.text_secondary);
-    wchar_t sub_txt[128];
-    swprintf(sub_txt, 128, L"Lector nativo C puro + MuPDF stripped  ·  v%s Native C", NIRO_VERSION_STR);
-    DrawTextW(hdc, sub_txt, -1, &sub, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
-
-    /* Associate .pdf button */
-    bool ass_hov = (app->home_hover_kind == HOME_HIT_ASSOC_PDF);
-    draw_round_rect(hdc, hl.btn_assoc_pdf, spx(app, 6), ass_hov ? pal.btn_hover : pal.surface_bg, ass_hov ? pal.btn_active_border : pal.border_line);
-    SetTextColor(hdc, pal.text_primary);
-    DrawTextW(hdc, L"Asociar .pdf", -1, &hl.btn_assoc_pdf, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
-
-    /* Update button */
-    bool upd_hov = (app->home_hover_kind == HOME_HIT_UPDATE);
-    draw_round_rect(hdc, hl.btn_update, spx(app, 6), upd_hov ? pal.btn_hover : pal.surface_bg, upd_hov ? pal.btn_active_border : pal.border_line);
-    SetTextColor(hdc, pal.text_primary);
-    DrawTextW(hdc, app->checking_update ? L"Comprobando..." : L"↻ Buscar actualizaciones", -1, &hl.btn_update, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
-
-    /* Primary action buttons */
-    bool open_hov = (app->home_hover_kind == HOME_HIT_OPEN);
-    draw_round_rect(hdc, hl.btn_open, spx(app, 6), open_hov ? pal.btn_hover : pal.btn_active_bg, pal.btn_active_border);
-    SetTextColor(hdc, pal.btn_active_fg);
-    SelectObject(hdc, app->ui_font_bold);
-    DrawTextW(hdc, L"Abrir PDF (Ctrl+O)", -1, &hl.btn_open, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
-
-    if (app->recent_count > 0) {
-        const HistoryEntry *top = &app->recent[0];
-        bool chov = (app->home_hover_kind == HOME_HIT_CONTINUE);
-        draw_round_rect(hdc, hl.btn_continue, spx(app, 6), chov ? pal.btn_hover : pal.surface_bg, chov ? pal.btn_active_border : pal.border_line);
-        SetTextColor(hdc, pal.text_primary);
-        const wchar_t *fn = wcsrchr(top->file_path, L'\\');
-        fn = fn ? fn + 1 : top->file_path;
-        int pct = (top->page_count > 0) ? (int)lround(((double)(top->last_page_index + 1) * 100.0) / (double)top->page_count) : 0;
-        if (pct > 100) pct = 100;
-        wchar_t label[MAX_PATH + 64];
-        swprintf(label, MAX_PATH + 64, L"Continuar: %s  (Pág. %d / %d · %d%%)", fn, top->last_page_index + 1, top->page_count, pct);
-        RECT ctxt = { hl.btn_continue.left + spx(app, 12), hl.btn_continue.top, hl.btn_continue.right - spx(app, 12), hl.btn_continue.bottom };
-        SelectObject(hdc, app->ui_font);
-        DrawTextW(hdc, label, -1, &ctxt, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
-    }
-
-    /* 2. Reading Sessions Card */
-    draw_round_rect(hdc, hl.card_sessions, spx(app, 10), pal.card_bg, pal.border_line);
-    SelectObject(hdc, app->ui_font_bold);
-    RECT sh = { hl.card_sessions.left + pad, hl.card_sessions.top + spx(app, 12), hl.btn_new_session.left - spx(app, 10), hl.card_sessions.top + spx(app, 38) };
-    SetTextColor(hdc, pal.text_primary);
-    DrawTextW(hdc, L"Sesiones de lectura", -1, &sh, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
-
-    bool nshov = (app->home_hover_kind == HOME_HIT_NEW_SESSION);
-    draw_round_rect(hdc, hl.btn_new_session, spx(app, 6), nshov ? pal.btn_hover : pal.btn_active_bg, pal.btn_active_border);
-    SetTextColor(hdc, pal.btn_active_fg);
-    SelectObject(hdc, app->ui_font);
-    DrawTextW(hdc, L"+ Nueva sesión", -1, &hl.btn_new_session, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
-
-    if (app->session_count == 0) {
-        RECT emp = { hl.card_sessions.left + pad, hl.card_sessions.top + spx(app, 48), hl.card_sessions.right - pad, hl.card_sessions.bottom - pad };
-        draw_round_rect(hdc, emp, spx(app, 6), pal.surface_bg, pal.border_line);
-        SetTextColor(hdc, pal.text_secondary);
-        DrawTextW(hdc, L"Sin sesiones aún — crea un plan diario con + Nueva sesión.", -1, &emp, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
-    } else {
-        for (int32_t i = 0; i < app->session_count; i++) {
-            const ReadingSessionPlan *s = &app->sessions[i];
-            RECT r = hl.sess_row[i];
-            bool act = (i == app->active_session_idx);
-            int32_t today_s = session_effective_today_sec(s);
-            bool done = (today_s >= s->target_minutes * 60);
-            draw_round_rect(hdc, r, spx(app, 8), pal.surface_bg, act ? pal.btn_active_border : pal.border_line);
-
-            int text_right = hl.sess_play[i].left - spx(app, 12);
-            /* Title + status badge */
-            SelectObject(hdc, app->ui_font_bold);
-            const wchar_t *badge = done ? L"✓ Completada" : (act ? (app->session_running ? L"● En curso" : L"⏸ Pausada") : L"");
-            int badge_w = badge[0] ? spx(app, 96) : 0;
-            RECT snrc = { r.left + spx(app, 12), r.top + spx(app, 8), text_right - badge_w, r.top + spx(app, 26) };
-            SetTextColor(hdc, pal.text_primary);
-            DrawTextW(hdc, s->name, -1, &snrc, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
-
-            if (badge[0]) {
-                RECT brc = { text_right - badge_w + spx(app, 6), r.top + spx(app, 9), text_right, r.top + spx(app, 25) };
-                draw_round_rect(hdc, brc, spx(app, 6), pal.btn_active_bg, pal.btn_active_border);
-                SelectObject(hdc, app->ui_font);
-                SetTextColor(hdc, pal.btn_active_fg);
-                DrawTextW(hdc, badge, -1, &brc, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
-            }
-
-            /* Linked file + daily/total progress */
-            SelectObject(hdc, app->ui_font);
-            const wchar_t *fn = s->file_path[0] ? wcsrchr(s->file_path, L'\\') : NULL;
-            const wchar_t *pdf_lbl = s->file_path[0] ? (fn ? fn + 1 : s->file_path) : L"Cualquier PDF";
-            wchar_t dur[32], tgt[32], tot[32], line2[256];
-            session_format_duration(today_s, dur, 32);
-            session_format_target(s->target_minutes, tgt, 32);
-            if (s->total_seconds > 0) {
-                session_format_duration(s->total_seconds, tot, 32);
-                swprintf(line2, 256, L"%s  ·  Hoy: %s / %s  ·  Acumulado: %s", pdf_lbl, dur, tgt, tot);
-            } else {
-                swprintf(line2, 256, L"%s  ·  Hoy: %s / %s  ·  Sin tiempo acumulado aún", pdf_lbl, dur, tgt);
-            }
-            RECT s2rc = { r.left + spx(app, 12), r.top + spx(app, 28), text_right, r.top + spx(app, 48) };
-            SetTextColor(hdc, pal.text_secondary);
-            DrawTextW(hdc, line2, -1, &s2rc, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
-
-            /* Progress bar */
-            RECT pb = { r.left + spx(app, 12), r.bottom - spx(app, 11), text_right, r.bottom - spx(app, 6) };
-            double frac = (double)today_s / fmax(1.0, (double)s->target_minutes * 60.0);
-            draw_progress_bar(hdc, pb, frac, pal.border_line, pal.btn_active_border);
-
-            /* Action buttons */
-            bool ph = (app->home_hover_kind == HOME_HIT_SESS_PLAY && app->home_hover_idx == i);
-            bool eh = (app->home_hover_kind == HOME_HIT_SESS_EDIT && app->home_hover_idx == i);
-            bool dh = (app->home_hover_kind == HOME_HIT_SESS_DEL  && app->home_hover_idx == i);
-            draw_round_rect(hdc, hl.sess_play[i], spx(app, 5), (act && app->session_running) ? pal.btn_active_bg : (ph ? pal.btn_hover : pal.card_bg), (act || ph) ? pal.btn_active_border : pal.border_line);
-            SetTextColor(hdc, (act && app->session_running) ? pal.btn_active_fg : pal.text_primary);
-            DrawTextW(hdc, (act && app->session_running) ? L"⏸ Pausa" : L"▶ Iniciar", -1, &hl.sess_play[i], DT_CENTER | DT_VCENTER | DT_SINGLELINE);
-            draw_round_rect(hdc, hl.sess_edit[i], spx(app, 5), eh ? pal.btn_hover : pal.card_bg, eh ? pal.btn_active_border : pal.border_line);
-            SetTextColor(hdc, pal.text_primary);
-            DrawTextW(hdc, L"✎", -1, &hl.sess_edit[i], DT_CENTER | DT_VCENTER | DT_SINGLELINE);
-            draw_round_rect(hdc, hl.sess_del[i], spx(app, 5), dh ? pal.btn_hover : pal.card_bg, dh ? pal.btn_active_border : pal.border_line);
-            DrawTextW(hdc, L"✕", -1, &hl.sess_del[i], DT_CENTER | DT_VCENTER | DT_SINGLELINE);
-        }
-    }
-
-    /* 3. Recent Documents Card */
-    draw_round_rect(hdc, hl.card_recent, spx(app, 10), pal.card_bg, pal.border_line);
-    SelectObject(hdc, app->ui_font_bold);
-    RECT rh = { hl.card_recent.left + pad, hl.card_recent.top + spx(app, 12), hl.card_recent.right - pad - spx(app, 130), hl.card_recent.top + spx(app, 38) };
-    SetTextColor(hdc, pal.text_primary);
-    DrawTextW(hdc, L"Documentos recientes", -1, &rh, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
-
-    if (app->recent_count > 0) {
-        bool ch = (app->home_hover_kind == HOME_HIT_CLEAR_HIST);
-        draw_round_rect(hdc, hl.btn_clear_hist, spx(app, 6), ch ? pal.btn_hover : pal.surface_bg, ch ? pal.btn_active_border : pal.border_line);
-        SelectObject(hdc, app->ui_font);
-        SetTextColor(hdc, pal.text_secondary);
-        DrawTextW(hdc, L"Limpiar historial", -1, &hl.btn_clear_hist, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
-    }
-
-    if (app->recent_count == 0) {
-        RECT emp = { hl.card_recent.left + pad, hl.card_recent.top + spx(app, 48), hl.card_recent.right - pad, hl.card_recent.bottom - pad };
-        draw_round_rect(hdc, emp, spx(app, 6), pal.surface_bg, pal.border_line);
-        SelectObject(hdc, app->ui_font);
-        SetTextColor(hdc, pal.text_secondary);
-        DrawTextW(hdc, L"Aún no has abierto ningún documento.", -1, &emp, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
-    } else {
-        for (int32_t i = 0; i < app->recent_count; i++) {
-            const HistoryEntry *e = &app->recent[i];
-            RECT r = hl.rec_row[i];
-            bool rhov = (app->home_hover_kind == HOME_HIT_RECENT_CARD && app->home_hover_idx == i);
-            bool dhov = (app->home_hover_kind == HOME_HIT_RECENT_DEL  && app->home_hover_idx == i);
-            draw_round_rect(hdc, r, spx(app, 8), rhov ? pal.btn_hover : pal.surface_bg, (rhov || dhov) ? pal.btn_active_border : pal.border_line);
-
-            const wchar_t *sep = wcsrchr(e->file_path, L'\\');
-            const wchar_t *fn = sep ? sep + 1 : e->file_path;
-            wchar_t dir_only[MAX_PATH * 2] = {0};
-            if (sep && sep > e->file_path) {
-                size_t dl = (size_t)(sep - e->file_path);
-                if (dl >= MAX_PATH * 2) dl = MAX_PATH * 2 - 1;
-                wcsncpy_s(dir_only, MAX_PATH * 2, e->file_path, dl);
-            }
-
-            /* Progress pill + relative date on top-right before delete button */
-            double frac = (e->page_count > 0) ? ((double)(e->last_page_index + 1) / (double)e->page_count) : 0.0;
-            if (frac > 1.0) frac = 1.0;
-            int pct = (int)lround(frac * 100.0);
-
-            wchar_t pill[64];
-            swprintf(pill, 64, L"Pág. %d / %d · %d%%", e->last_page_index + 1, e->page_count, pct);
-            SelectObject(hdc, app->ui_font);
-            SIZE psz = {0};
-            GetTextExtentPoint32W(hdc, pill, (int)wcslen(pill), &psz);
-            int pill_w = psz.cx + spx(app, 16);
-            RECT pill_rc = { hl.rec_del[i].left - spx(app, 8) - pill_w, r.top + spx(app, 10), hl.rec_del[i].left - spx(app, 8), r.top + spx(app, 30) };
-            draw_round_rect(hdc, pill_rc, spx(app, 6), pal.btn_active_bg, pal.btn_active_border);
-            SetTextColor(hdc, pal.btn_active_fg);
-            DrawTextW(hdc, pill, -1, &pill_rc, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
-
-            /* Filename */
-            SelectObject(hdc, app->ui_font_bold);
-            RECT nrc = { r.left + spx(app, 12), r.top + spx(app, 8), pill_rc.left - spx(app, 10), r.top + spx(app, 28) };
-            SetTextColor(hdc, pal.text_primary);
-            DrawTextW(hdc, fn, -1, &nrc, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
-
-            /* Relative date on second line right */
-            SelectObject(hdc, app->ui_font);
-            wchar_t rel[64] = {0};
-            storage_format_relative_utc(e->last_opened_utc, rel, 64);
-            int rel_w = rel[0] ? spx(app, 106) : 0;
-            if (rel[0]) {
-                RECT tr = { hl.rec_del[i].left - spx(app, 8) - rel_w, r.top + spx(app, 30), hl.rec_del[i].left - spx(app, 8), r.top + spx(app, 48) };
-                SetTextColor(hdc, pal.text_secondary);
-                DrawTextW(hdc, rel, -1, &tr, DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
-            }
-
-            /* Folder path */
-            RECT drc = { r.left + spx(app, 12), r.top + spx(app, 30), hl.rec_del[i].left - spx(app, 14) - rel_w, r.top + spx(app, 48) };
-            SetTextColor(hdc, pal.text_secondary);
-            DrawTextW(hdc, dir_only[0] ? dir_only : e->file_path, -1, &drc, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
-
-            /* Remove button */
-            draw_round_rect(hdc, hl.rec_del[i], spx(app, 5), dhov ? pal.btn_active_bg : pal.card_bg, dhov ? pal.btn_active_border : pal.border_line);
-            SetTextColor(hdc, dhov ? pal.btn_active_fg : pal.text_secondary);
-            DrawTextW(hdc, L"✕", -1, &hl.rec_del[i], DT_CENTER | DT_VCENTER | DT_SINGLELINE);
-
-            /* Reading progress bar along bottom edge of card */
-            RECT pb = { r.left + spx(app, 12), r.bottom - spx(app, 9), r.right - spx(app, 12), r.bottom - spx(app, 5) };
-            draw_progress_bar(hdc, pb, frac, pal.border_line, pal.btn_active_border);
-        }
-    }
-
-    SelectObject(hdc, oldf);
-    RestoreDC(hdc, saved_dc);
 }
 
 static bool handle_home_click(AppState *app, int mx, int my) {
@@ -1719,13 +1370,14 @@ static bool handle_home_click(AppState *app, int mx, int my) {
         case HOME_HIT_CONTINUE:
             if (app->recent_count > 0) open_pdf_path(app, app->recent[0].file_path);
             return true;
+        case HOME_HIT_LANG:
+            toggle_language(app);
+            return true;
         case HOME_HIT_ASSOC_PDF: {
             wchar_t msg[512] = {0};
             if (ui_register_pdf_association(msg, 512)) {
                 wchar_t full[640];
-                swprintf(full, 640,
-                    L"%s\n\n¿Deseas abrir la configuración de Aplicaciones predeterminadas de Windows para fijar NiroPDF como lector por defecto?",
-                    msg);
+                swprintf(full, 640, i18n_tr(STR_MSG_DEFAULT_APPS_Q), msg);
                 if (MessageBoxW(app->hwnd, full, NIRO_APP_NAME, MB_YESNO | MB_ICONINFORMATION) == IDYES) {
                     ShellExecuteW(app->hwnd, L"open", L"ms-settings:defaultapps", NULL, NULL, SW_SHOWNORMAL);
                 }
@@ -1755,7 +1407,7 @@ static bool handle_home_click(AppState *app, int mx, int my) {
             delete_session_index(app, idx);
             return true;
         case HOME_HIT_CLEAR_HIST:
-            if (MessageBoxW(app->hwnd, L"¿Seguro que deseas limpiar todo el historial de documentos recientes?", NIRO_APP_NAME, MB_YESNO | MB_ICONQUESTION) == IDYES) {
+            if (MessageBoxW(app->hwnd, i18n_tr(STR_MSG_CLEAR_HIST_CONFIRM), NIRO_APP_NAME, MB_YESNO | MB_ICONQUESTION) == IDYES) {
                 storage_clear_history();
                 refresh_recent(app);
                 app->home_scroll_y = 0;
@@ -1774,7 +1426,7 @@ static bool handle_home_click(AppState *app, int mx, int my) {
                 if (GetFileAttributesW(app->recent[idx].file_path) != INVALID_FILE_ATTRIBUTES)
                     open_pdf_path(app, app->recent[idx].file_path);
                 else
-                    MessageBoxW(app->hwnd, L"El archivo ya no existe.", NIRO_APP_NAME, MB_OK | MB_ICONINFORMATION);
+                    MessageBoxW(app->hwnd, i18n_tr(STR_MSG_FILE_MISSING), NIRO_APP_NAME, MB_OK | MB_ICONINFORMATION);
             }
             return true;
         default:
@@ -1803,7 +1455,7 @@ static void paint_statusbar(AppState *app, HDC hdc) {
     if (has_doc(app) && app->viewport.page_count > 0) {
         double frac = (double)(app->current_page + 1) / (double)app->viewport.page_count;
         RECT pr = { rc.left, rc.top, rc.right, rc.top + spx(app, 2) };
-        draw_progress_bar(hdc, pr, frac, pal.border_line, pal.btn_active_border);
+        home_ui_draw_progress_bar(hdc, pr, frac, pal.border_line, pal.btn_active_border);
     }
 
     int left_start = rc.left + spx(app, 8);
@@ -1908,7 +1560,7 @@ static void paint_statusbar(AppState *app, HDC hdc) {
         left_limit = app->status_sess_rc.left - spx(app, 10);
         draw_round_rect(hdc, app->status_sess_rc, spx(app, 6), pal.card_bg, pal.border_line);
         SetTextColor(hdc, pal.text_primary);
-        DrawTextW(hdc, L"⏱ Sesiones", -1, &app->status_sess_rc, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+        DrawTextW(hdc, i18n_tr(STR_STATUS_SESSIONS), -1, &app->status_sess_rc, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
     }
 
     RECT tr = { left_start, rc.top + spx(app, 2), left_limit, rc.bottom };
@@ -1929,8 +1581,7 @@ static void draw_owner_button(AppState *app, const DRAWITEMSTRUCT *dis) {
         (id == IDC_BTN_FIT_WIDTH && has_doc(app) && app->zoom_mode == ZOOM_FIT_WIDTH) ||
         (id == IDC_BTN_FIT_PAGE && has_doc(app) && app->zoom_mode == ZOOM_FIT_PAGE) ||
         (id == IDC_BTN_VIEW_MODE && has_doc(app) && app->view_mode == VIEW_CONTINUOUS) ||
-        (id == IDC_BTN_SEARCH && app->search_bar_visible) ||
-        (id == IDC_BTN_MATCH_CASE && app->search_match_case);
+        (id == IDC_BTN_SEARCH && app->search_bar_visible);
 
     wchar_t text[64] = {0};
     GetWindowTextW(dis->hwndItem, text, 64);
@@ -1944,134 +1595,23 @@ static HWND make_btn(HWND parent, const wchar_t *text, int id) {
     return b;
 }
 
-static LRESULT CALLBACK SearchOverlayProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
-    AppState *app = g_app;
-    if (!app) return DefWindowProcW(hwnd, msg, wParam, lParam);
-
-    switch (msg) {
-        case WM_ERASEBKGND:
-            return 1;
-
-        case WM_PAINT: {
-            PAINTSTRUCT ps;
-            HDC hdc = BeginPaint(hwnd, &ps);
-            RECT rc; GetClientRect(hwnd, &rc);
-            ThemePalette pal = niro_get_palette(app->theme);
-
-            HBRUSH bg = CreateSolidBrush(pal.card_bg);
-            FillRect(hdc, &rc, bg);
-            DeleteObject(bg);
-
-            /* Outer rounded card border matching SetWindowRgn */
-            HPEN bpen = CreatePen(PS_SOLID, 1, pal.border_line);
-            HPEN op = (HPEN)SelectObject(hdc, bpen);
-            SelectObject(hdc, GetStockObject(NULL_BRUSH));
-            int r = spx(app, 12);
-            RoundRect(hdc, 0, 0, rc.right, rc.bottom, r, r);
-            SelectObject(hdc, op);
-            DeleteObject(bpen);
-
-            /* Rounded input box behind edit_search */
-            RECT er;
-            GetWindowRect(app->edit_search, &er);
-            MapWindowPoints(HWND_DESKTOP, hwnd, (LPPOINT)&er, 2);
-            RECT ibox = { spx(app, 8), spx(app, 7), er.right + spx(app, 6), rc.bottom - spx(app, 7) };
-            ui_draw_input_box(hdc, ibox, pal, GetFocus() == app->edit_search, spx(app, 8));
-
-            /* Vector magnifying glass icon inside left side of input box */
-            HPEN ipen = CreatePen(PS_SOLID, 1, pal.text_secondary);
-            HPEN oip = (HPEN)SelectObject(hdc, ipen);
-            SelectObject(hdc, GetStockObject(NULL_BRUSH));
-            int cx = spx(app, 19);
-            int cy = rc.bottom / 2 - spx(app, 1);
-            int rad = spx(app, 4);
-            Ellipse(hdc, cx - rad, cy - rad, cx + rad + 1, cy + rad + 1);
-            MoveToEx(hdc, cx + rad - 1, cy + rad - 1, NULL);
-            LineTo(hdc, cx + rad + spx(app, 4), cy + rad + spx(app, 4));
-            SelectObject(hdc, oip);
-            DeleteObject(ipen);
-
-            EndPaint(hwnd, &ps);
-            return 0;
-        }
-
-        case WM_DRAWITEM: {
-            const DRAWITEMSTRUCT *dis = (const DRAWITEMSTRUCT *)lParam;
-            ThemePalette pal = niro_get_palette(app->theme);
-            int id = (int)dis->CtlID;
-            bool disabled = (dis->itemState & ODS_DISABLED) != 0;
-            bool pressed  = (dis->itemState & ODS_SELECTED) != 0;
-            bool hovered  = ui_is_button_hovered(dis->hwndItem);
-            bool active   = (id == IDC_BTN_MATCH_CASE && app->search_match_case);
-            wchar_t txt[16] = {0};
-            GetWindowTextW(dis->hwndItem, txt, 16);
-            ui_draw_styled_button(dis->hDC, dis->rcItem, txt, app->ui_font, pal, pal.card_bg,
-                                  hovered, pressed, active, disabled, false, spx(app, 6));
-            return TRUE;
-        }
-
-        case WM_CTLCOLOREDIT: {
-            ThemePalette pal = niro_get_palette(app->theme);
-            SetTextColor((HDC)wParam, pal.text_primary);
-            SetBkColor((HDC)wParam, pal.input_bg);
-            return (LRESULT)app->edit_bg_brush;
-        }
-
-        case WM_CTLCOLORSTATIC: {
-            ThemePalette pal = niro_get_palette(app->theme);
-            SetTextColor((HDC)wParam, pal.text_secondary);
-            SetBkColor((HDC)wParam, pal.card_bg);
-            return (LRESULT)app->card_bg_brush;
-        }
-
-        case WM_COMMAND: {
-            int id = LOWORD(wParam);
-            int code = HIWORD(wParam);
-            if (id == IDC_EDIT_SEARCH) {
-                if (code == EN_CHANGE) {
-                    wchar_t q[256] = {0};
-                    GetWindowTextW(app->edit_search, q, 256);
-                    if (!q[0]) {
-                        KillTimer(app->hwnd, IDT_SEARCH_DEBOUNCE);
-                        app->search_debounce_pending = false;
-                        search_client_clear(app->search);
-                        app->active_match = -1;
-                        app->jumped_to_first_match = false;
-                        SetWindowTextW(app->lbl_match, L"");
-                        invalidate_viewport(app);
-                        invalidate_statusbar(app);
-                    } else {
-                        app->search_debounce_pending = true;
-                        SetTimer(app->hwnd, IDT_SEARCH_DEBOUNCE, 260, NULL);
-                    }
-                    return 0;
-                }
-                if (code == EN_SETFOCUS || code == EN_KILLFOCUS) {
-                    InvalidateRect(hwnd, NULL, FALSE);
-                    return 0;
-                }
-            }
-            return SendMessageW(app->hwnd, WM_COMMAND, wParam, lParam);
-        }
-    }
-    return DefWindowProcW(hwnd, msg, wParam, lParam);
-}
-
 static void show_page_context_menu(AppState *app, int screen_x, int screen_y) {
     if (!has_doc(app)) return;
     HMENU menu = CreatePopupMenu();
     if (app->sel.char_count > 0) {
-        AppendMenuW(menu, MF_STRING, IDM_COPY_TEXT, L"Copiar texto seleccionado\tCtrl+C");
+        AppendMenuW(menu, MF_STRING, IDM_COPY_TEXT, i18n_tr(STR_CTX_COPY));
         AppendMenuW(menu, MF_SEPARATOR, 0, NULL);
     }
+    AppendMenuW(menu, MF_STRING, IDM_PRINT, i18n_tr(STR_CTX_PRINT));
+    AppendMenuW(menu, MF_SEPARATOR, 0, NULL);
     wchar_t mark_lbl[128];
-    swprintf(mark_lbl, 128, L"Marcar página %d como inicio de apéndice...\tCtrl+Shift+A", app->current_page + 1);
+    swprintf(mark_lbl, 128, i18n_tr(STR_CTX_AP_MARK_FMT), app->current_page + 1);
     AppendMenuW(menu, MF_STRING, IDM_AP_MARK, mark_lbl);
     if (app->appendix_count == 1) {
         wchar_t lbl[160];
-        swprintf(lbl, 160, L"Abrir apéndice: %s (Pág. %d)", app->appendices[0].name, app->appendices[0].start_page_index + 1);
+        swprintf(lbl, 160, i18n_tr(STR_CTX_AP_OPEN_ONE_FMT), app->appendices[0].name, app->appendices[0].start_page_index + 1);
         AppendMenuW(menu, MF_STRING, IDM_AP_OPEN_BASE, lbl);
-        AppendMenuW(menu, MF_STRING, IDM_AP_DEL_BASE, L"Eliminar apéndice");
+        AppendMenuW(menu, MF_STRING, IDM_AP_DEL_BASE, i18n_tr(STR_CTX_AP_DEL_ONE));
     } else if (app->appendix_count > 1) {
         HMENU open_sub = CreatePopupMenu();
         HMENU del_sub  = CreatePopupMenu();
@@ -2081,18 +1621,18 @@ static void show_page_context_menu(AppState *app, int screen_x, int screen_y) {
             AppendMenuW(open_sub, MF_STRING, IDM_AP_OPEN_BASE + i, lbl);
             AppendMenuW(del_sub, MF_STRING, IDM_AP_DEL_BASE + i, lbl);
         }
-        AppendMenuW(menu, MF_POPUP, (UINT_PTR)open_sub, L"Abrir apéndice (ventana flotante)");
-        AppendMenuW(menu, MF_POPUP, (UINT_PTR)del_sub, L"Eliminar apéndice");
+        AppendMenuW(menu, MF_POPUP, (UINT_PTR)open_sub, i18n_tr(STR_CTX_AP_OPEN_MENU));
+        AppendMenuW(menu, MF_POPUP, (UINT_PTR)del_sub, i18n_tr(STR_CTX_AP_DEL_MENU));
     }
     AppendMenuW(menu, MF_SEPARATOR, 0, NULL);
-    AppendMenuW(menu, MF_STRING | (app->view_mode == VIEW_SINGLE_PAGE ? MF_CHECKED : 0), IDM_MODE_SINGLE, L"Vista Individual (NiroPDF)\tCtrl+M");
-    AppendMenuW(menu, MF_STRING | (app->view_mode == VIEW_CONTINUOUS ? MF_CHECKED : 0), IDM_MODE_CONT, L"Vista Continua Deslizante\tCtrl+M");
+    AppendMenuW(menu, MF_STRING | (app->view_mode == VIEW_SINGLE_PAGE ? MF_CHECKED : 0), IDM_MODE_SINGLE, i18n_tr(STR_CTX_MODE_SINGLE));
+    AppendMenuW(menu, MF_STRING | (app->view_mode == VIEW_CONTINUOUS ? MF_CHECKED : 0), IDM_MODE_CONT, i18n_tr(STR_CTX_MODE_CONT));
     AppendMenuW(menu, MF_SEPARATOR, 0, NULL);
-    AppendMenuW(menu, MF_STRING | (app->zoom_mode == ZOOM_FIT_WIDTH ? MF_CHECKED : 0), IDM_FIT_WIDTH, L"Ajustar al ancho\tCtrl+2");
-    AppendMenuW(menu, MF_STRING | (app->zoom_mode == ZOOM_FIT_PAGE ? MF_CHECKED : 0), IDM_FIT_PAGE, L"Ajustar página\tCtrl+0");
+    AppendMenuW(menu, MF_STRING | (app->zoom_mode == ZOOM_FIT_WIDTH ? MF_CHECKED : 0), IDM_FIT_WIDTH, i18n_tr(STR_CTX_FIT_WIDTH));
+    AppendMenuW(menu, MF_STRING | (app->zoom_mode == ZOOM_FIT_PAGE ? MF_CHECKED : 0), IDM_FIT_PAGE, i18n_tr(STR_CTX_FIT_PAGE));
     AppendMenuW(menu, MF_SEPARATOR, 0, NULL);
-    AppendMenuW(menu, MF_STRING, IDM_ROT_LEFT, L"Rotar izquierda\tCtrl+L");
-    AppendMenuW(menu, MF_STRING, IDM_ROT_RIGHT, L"Rotar derecha\tCtrl+R");
+    AppendMenuW(menu, MF_STRING, IDM_ROT_LEFT, i18n_tr(STR_CTX_ROT_LEFT));
+    AppendMenuW(menu, MF_STRING, IDM_ROT_RIGHT, i18n_tr(STR_CTX_ROT_RIGHT));
 
     TrackPopupMenu(menu, TPM_RIGHTBUTTON, screen_x, screen_y, 0, app->hwnd, NULL);
     DestroyMenu(menu);
@@ -2116,6 +1656,7 @@ static LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM l
 
             AppSettings settings;
             storage_load_settings(&settings);
+            i18n_set_language(settings.language);
             app->theme = settings.theme;
             app->default_view_mode = settings.view_mode; /* Defaults to VIEW_SINGLE_PAGE */
             app->view_mode = app->default_view_mode;
@@ -2132,11 +1673,10 @@ static LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM l
             app->title_font = CreateFontW(-spx(app, 26), 0, 0, 0, FW_SEMIBOLD, FALSE, FALSE, FALSE,
                 DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_SWISS, L"Segoe UI");
             app->edit_bg_brush = CreateSolidBrush(niro_get_palette(app->theme).input_bg);
-            app->card_bg_brush = CreateSolidBrush(niro_get_palette(app->theme).card_bg);
             app->hover_tab_zone = -2;
 
-            app->btn_sidebar    = make_btn(hwnd, L"☰ Panel", IDC_BTN_SIDEBAR);
-            app->btn_open       = make_btn(hwnd, L"Abrir", IDC_BTN_OPEN);
+            app->btn_sidebar    = make_btn(hwnd, i18n_tr(STR_TB_PANEL), IDC_BTN_SIDEBAR);
+            app->btn_open       = make_btn(hwnd, i18n_tr(STR_TB_OPEN), IDC_BTN_OPEN);
             app->btn_prev_page  = make_btn(hwnd, L"◄", IDC_BTN_PREV_PAGE);
             app->edit_page      = CreateWindowExW(0, L"EDIT", L"", WS_CHILD | ES_NUMBER | ES_CENTER, 0, 0, 10, 10, hwnd, (HMENU)IDC_EDIT_PAGE, NULL, NULL);
             app->lbl_total      = CreateWindowW(L"STATIC", L"/ 0", WS_CHILD | SS_LEFT, 0, 0, 10, 10, hwnd, (HMENU)IDC_STATIC_TOTAL, NULL, NULL);
@@ -2144,68 +1684,20 @@ static LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM l
             app->btn_zoom_out   = make_btn(hwnd, L"−", IDC_BTN_ZOOM_OUT);
             app->btn_zoom_reset = make_btn(hwnd, L"100%", IDC_BTN_ZOOM_RESET);
             app->btn_zoom_in    = make_btn(hwnd, L"+", IDC_BTN_ZOOM_IN);
-            app->btn_fit_width  = make_btn(hwnd, L"Ancho", IDC_BTN_FIT_WIDTH);
-            app->btn_fit_page   = make_btn(hwnd, L"Página", IDC_BTN_FIT_PAGE);
+            app->btn_fit_width  = make_btn(hwnd, i18n_tr(STR_TB_FIT_WIDTH), IDC_BTN_FIT_WIDTH);
+            app->btn_fit_page   = make_btn(hwnd, i18n_tr(STR_TB_FIT_PAGE), IDC_BTN_FIT_PAGE);
             app->btn_rot_left   = make_btn(hwnd, L"⟲", IDC_BTN_ROT_LEFT);
             app->btn_rot_right  = make_btn(hwnd, L"⟳", IDC_BTN_ROT_RIGHT);
-            app->btn_view_mode  = make_btn(hwnd, L"Individual", IDC_BTN_VIEW_MODE);
-            app->btn_search     = make_btn(hwnd, L"Buscar", IDC_BTN_SEARCH);
-            app->btn_theme      = make_btn(hwnd, L"Claro", IDC_BTN_THEME);
+            app->btn_view_mode  = make_btn(hwnd, i18n_tr(STR_TB_SINGLE), IDC_BTN_VIEW_MODE);
+            app->btn_search     = make_btn(hwnd, i18n_tr(STR_TB_SEARCH), IDC_BTN_SEARCH);
+            app->btn_theme      = make_btn(hwnd, i18n_theme_name(app->theme), IDC_BTN_THEME);
             app->btn_fullscreen = make_btn(hwnd, L"F11", IDC_BTN_FULLSCREEN);
-
-            /* Floating top-right Search Overlay card */
-            WNDCLASSEXW ovwc; memset(&ovwc, 0, sizeof(ovwc));
-            ovwc.cbSize = sizeof(ovwc);
-            ovwc.lpfnWndProc = SearchOverlayProc;
-            ovwc.hInstance = GetModuleHandleW(NULL);
-            ovwc.hCursor = LoadCursorW(NULL, IDC_ARROW);
-            ovwc.lpszClassName = L"NiroSearchOverlay";
-            RegisterClassExW(&ovwc);
-
-            app->search_overlay = CreateWindowExW(
-                0, L"NiroSearchOverlay", L"",
-                WS_CHILD | WS_CLIPCHILDREN,
-                0, 0, 10, 10, hwnd, NULL, GetModuleHandleW(NULL), NULL);
-            app->edit_search      = CreateWindowExW(0, L"EDIT", L"", WS_CHILD | WS_VISIBLE | ES_AUTOHSCROLL, 0, 0, 10, 10, app->search_overlay, (HMENU)IDC_EDIT_SEARCH, NULL, NULL);
-            app->lbl_match        = CreateWindowW(L"STATIC", L"", WS_CHILD | WS_VISIBLE | SS_RIGHT, 0, 0, 10, 10, app->search_overlay, (HMENU)IDC_STATIC_MATCH, NULL, NULL);
-            app->btn_prev_match   = make_btn(app->search_overlay, L"▲", IDC_BTN_PREV_MATCH);
-            app->btn_next_match   = make_btn(app->search_overlay, L"▼", IDC_BTN_NEXT_MATCH);
-            app->btn_match_case   = make_btn(app->search_overlay, L"Aa", IDC_BTN_MATCH_CASE);
-            app->btn_close_search = make_btn(app->search_overlay, L"✕", IDC_BTN_CLOSE_SCH);
 
             SendMessageW(app->edit_page, WM_SETFONT, (WPARAM)app->ui_font, TRUE);
             SendMessageW(app->lbl_total, WM_SETFONT, (WPARAM)app->ui_font, TRUE);
-            SendMessageW(app->edit_search, WM_SETFONT, (WPARAM)app->ui_font, TRUE);
-            SendMessageW(app->lbl_match, WM_SETFONT, (WPARAM)app->ui_font, TRUE);
-            SendMessageW(app->edit_search, EM_SETCUEBANNER, FALSE, (LPARAM)L"Buscar en el documento...");
 
-            /* Native tooltips with keyboard shortcuts */
-            app->tooltip = ui_create_tooltip(hwnd);
-            if (app->tooltip) {
-                ui_add_tooltip(app->tooltip, app->btn_sidebar,    L"Panel lateral: índice y miniaturas (F12 / Ctrl+B)");
-                ui_add_tooltip(app->tooltip, app->btn_open,       L"Abrir archivo PDF (Ctrl+O)");
-                ui_add_tooltip(app->tooltip, app->btn_zoom_out,   L"Alejar zoom (Ctrl+-)");
-                ui_add_tooltip(app->tooltip, app->btn_zoom_reset, L"Restablecer zoom 100% (Ctrl+1)");
-                ui_add_tooltip(app->tooltip, app->btn_zoom_in,    L"Acercar zoom (Ctrl++)");
-                ui_add_tooltip(app->tooltip, app->btn_fit_width,  L"Ajustar al ancho (Ctrl+2)");
-                ui_add_tooltip(app->tooltip, app->btn_fit_page,   L"Ajustar página completa (Ctrl+0)");
-                ui_add_tooltip(app->tooltip, app->btn_rot_left,   L"Rotar izquierda (Ctrl+L)");
-                ui_add_tooltip(app->tooltip, app->btn_rot_right,  L"Rotar derecha (Ctrl+R)");
-                ui_add_tooltip(app->tooltip, app->btn_view_mode,  L"Alternar vista Individual / Continua (Ctrl+M)");
-                ui_add_tooltip(app->tooltip, app->btn_search,     L"Buscar en el documento (Ctrl+F)");
-                ui_add_tooltip(app->tooltip, app->btn_theme,      L"Cambiar tema: Claro / Sepia / Oscuro (Ctrl+T)");
-                ui_add_tooltip(app->tooltip, app->btn_fullscreen, L"Pantalla completa (F11)");
-                ui_add_tooltip(app->tooltip, app->btn_prev_page,  L"Página anterior");
-                ui_add_tooltip(app->tooltip, app->edit_page,      L"Ir a página (pulsa Enter)");
-                ui_add_tooltip(app->tooltip, app->btn_next_page,  L"Página siguiente");
-            }
-            app->search_tooltip = ui_create_tooltip(app->search_overlay);
-            if (app->search_tooltip) {
-                ui_add_tooltip(app->search_tooltip, app->btn_prev_match,   L"Coincidencia anterior (Shift+F3)");
-                ui_add_tooltip(app->search_tooltip, app->btn_next_match,   L"Siguiente coincidencia (F3)");
-                ui_add_tooltip(app->search_tooltip, app->btn_match_case,   L"Distinguir mayúsculas y minúsculas");
-                ui_add_tooltip(app->search_tooltip, app->btn_close_search, L"Cerrar búsqueda (Esc)");
-            }
+            app->search_ov = search_overlay_create(hwnd, app->ui_font, app->theme, app->dpi_scale);
+            rebuild_main_tooltips(app);
 
             app->engine = pdf_engine_create(NIRO_MUPDF_STORE_BYTES);
             app->search = search_client_create(hwnd);
@@ -2861,17 +2353,18 @@ static LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM l
                 case IDM_MODE_SINGLE:    set_view_mode(app, VIEW_SINGLE_PAGE); break;
                 case IDM_MODE_CONT:      set_view_mode(app, VIEW_CONTINUOUS); break;
                 case IDC_BTN_SEARCH:     toggle_search_bar(app, !app->search_bar_visible); break;
-                case IDC_BTN_CLOSE_SCH:  toggle_search_bar(app, false); break;
-                case IDC_BTN_PREV_MATCH: jump_to_match(app, app->active_match - 1); break;
-                case IDC_BTN_NEXT_MATCH: jump_to_match(app, app->active_match + 1); break;
-                case IDC_BTN_MATCH_CASE:
+                case IDC_SO_CLOSE:       toggle_search_bar(app, false); break;
+                case IDC_SO_PREV:        jump_to_match(app, app->active_match - 1); break;
+                case IDC_SO_NEXT:        jump_to_match(app, app->active_match + 1); break;
+                case IDC_SO_MATCH_CASE:
                     app->search_match_case = !app->search_match_case;
-                    InvalidateRect(app->btn_match_case, NULL, FALSE);
+                    search_overlay_set_match_case(app->search_ov, app->search_match_case);
                     if (app->search_bar_visible) execute_search(app);
                     break;
                 case IDC_BTN_THEME:      cycle_theme(app); break;
                 case IDC_BTN_FULLSCREEN: toggle_fullscreen(app); break;
                 case IDM_COPY_TEXT:      copy_selected_text(app); break;
+                case IDM_PRINT:          do_print_active(app); break;
                 case IDM_AP_MARK:        mark_current_page_as_appendix(app); break;
                 case IDM_SESS_NEW:       create_new_session(app, true); break;
                 default:
@@ -2923,24 +2416,42 @@ static LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM l
             invalidate_viewport(app);
             return 0;
 
+        case WM_APP_SEARCH_TEXT_CHANGED: {
+            wchar_t q[256] = {0};
+            HWND ed = search_overlay_get_edit(app->search_ov);
+            if (ed) GetWindowTextW(ed, q, 256);
+            if (!q[0]) {
+                KillTimer(hwnd, IDT_SEARCH_DEBOUNCE);
+                app->search_debounce_pending = false;
+                search_client_clear(app->search);
+                app->active_match = -1;
+                app->jumped_to_first_match = false;
+                search_overlay_set_status(app->search_ov, L"");
+                invalidate_viewport(app);
+                invalidate_statusbar(app);
+            } else {
+                app->search_debounce_pending = true;
+                SetTimer(hwnd, IDT_SEARCH_DEBOUNCE, 260, NULL);
+            }
+            return 0;
+        }
+
         case WM_APP_UPDATE_RESULT: {
             UpdateCheckResult *res = (UpdateCheckResult *)lParam;
             app->checking_update = false;
             if (!has_doc(app)) invalidate_viewport(app);
             if (res) {
                 if (!res->ok) {
-                    MessageBoxW(hwnd, res->error_msg[0] ? res->error_msg : L"No se pudo comprobar actualizaciones.", NIRO_APP_NAME, MB_OK | MB_ICONWARNING);
+                    MessageBoxW(hwnd, res->error_msg[0] ? res->error_msg : i18n_tr(STR_MSG_UPDATE_ERR), NIRO_APP_NAME, MB_OK | MB_ICONWARNING);
                 } else if (res->has_update) {
                     wchar_t msgbuf[512];
-                    swprintf(msgbuf, 512,
-                        L"Hay una nueva versión disponible: %s\n(Actual: v%s Native C)\n\n¿Deseas abrir la página de descargas?",
-                        res->latest_tag, NIRO_VERSION_STR);
+                    swprintf(msgbuf, 512, i18n_tr(STR_MSG_UPDATE_AVAIL_FMT), res->latest_tag, NIRO_VERSION_STR);
                     if (MessageBoxW(hwnd, msgbuf, NIRO_APP_NAME, MB_YESNO | MB_ICONINFORMATION) == IDYES) {
                         ShellExecuteW(hwnd, L"open", res->release_url, NULL, NULL, SW_SHOWNORMAL);
                     }
                 } else {
                     wchar_t msgbuf[256];
-                    swprintf(msgbuf, 256, L"Ya tienes la última versión disponible (v%s Native C).", NIRO_VERSION_STR);
+                    swprintf(msgbuf, 256, i18n_tr(STR_MSG_UPDATE_LATEST_FMT), NIRO_VERSION_STR);
                     MessageBoxW(hwnd, msgbuf, NIRO_APP_NAME, MB_OK | MB_ICONINFORMATION);
                 }
                 free(res);
@@ -2980,6 +2491,8 @@ static LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM l
             save_open_tabs_session(app);
             free_viewport_backbuffer(app);
             if (app->appendix_win) { appendix_win_close(app->appendix_win); app->appendix_win = NULL; }
+            search_overlay_destroy(app->search_ov);
+            app->search_ov = NULL;
             search_client_destroy(app->search);
             app->search = NULL;
             sidebar_destroy(app->sidebar);
@@ -2988,8 +2501,8 @@ static LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM l
             app->engine = NULL;
             viewport_free(&app->viewport);
             tabs_free(&app->tabs);
+            if (app->tooltip) { DestroyWindow(app->tooltip); app->tooltip = NULL; }
             if (app->edit_bg_brush) DeleteObject(app->edit_bg_brush);
-            if (app->card_bg_brush) DeleteObject(app->card_bg_brush);
             if (app->ui_font) DeleteObject(app->ui_font);
             if (app->ui_font_bold) DeleteObject(app->ui_font_bold);
             if (app->title_font) DeleteObject(app->title_font);
@@ -3000,176 +2513,18 @@ static LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM l
     return DefWindowProcW(hwnd, msg, wParam, lParam);
 }
 
-/* --- Reproducible benchmark (--bench <pdf> <query> [out_file]) --- */
-
-static int run_benchmark(const wchar_t *pdf_path, const wchar_t *query_w, const wchar_t *out_path) {
-    HANDLE h_file = INVALID_HANDLE_VALUE;
-    if (out_path && *out_path) {
-        h_file = CreateFileW(out_path, GENERIC_WRITE, FILE_SHARE_READ, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
-    }
-    AttachConsole(ATTACH_PARENT_PROCESS);
-    HANDLE h_out = GetStdHandle(STD_OUTPUT_HANDLE);
-    char line[512];
-    DWORD wr = 0;
-
-#define BENCH_LOG(...) do { \
-    int _n = snprintf(line, sizeof(line), __VA_ARGS__); \
-    if (_n > 0) { \
-        if (h_file != INVALID_HANDLE_VALUE) WriteFile(h_file, line, (DWORD)_n, &wr, NULL); \
-        else if (h_out && h_out != INVALID_HANDLE_VALUE) WriteFile(h_out, line, (DWORD)_n, &wr, NULL); \
-    } \
-} while (0)
-
-    size_t ws0 = 0, priv0 = 0;
-    niro_get_process_memory_kb(&ws0, &priv0);
-
-    PdfEngineState *eng = pdf_engine_create(NIRO_MUPDF_STORE_BYTES);
-    if (!eng) { BENCH_LOG("ERROR: pdf_engine_create failed\n"); return 1; }
-
-    double t0 = niro_now_ms();
-    int32_t page_count = 0;
-    float p0w = 0, p0h = 0;
-    wchar_t err[256] = {0};
-    if (!pdf_engine_open(eng, pdf_path, &page_count, &p0w, &p0h, err, 256)) {
-        BENCH_LOG("ERROR: open failed\n");
-        pdf_engine_destroy(eng);
-        return 1;
-    }
-    ViewportLayout vp;
-    viewport_init(&vp, page_count, p0w, p0h);
-    double open_ms = niro_now_ms() - t0;
-
-    double ol_start = niro_now_ms();
-    PdfOutlineNode *ol = pdf_engine_load_outline(eng);
-    double ol_ms = niro_now_ms() - ol_start;
-    int ol_nodes = 0;
-    if (ol) {
-        PdfOutlineNode *stack[256];
-        int top = 0;
-        stack[top++] = ol;
-        while (top > 0) {
-            PdfOutlineNode *n = stack[--top];
-            while (n) {
-                ol_nodes++;
-                if (n->first_child && top < 256) stack[top++] = n->first_child;
-                n = n->next_sibling;
-            }
-        }
-        pdf_engine_free_outline(ol);
-    }
-
-    size_t mu_open_live = 0, mu_open_peak = 0;
-    pdf_engine_get_mupdf_mem(eng, &mu_open_live, &mu_open_peak);
-    float p2027_w = 0, p2027_h = 0;
-    if (page_count > 2026) pdf_engine_get_page_size(eng, 2026, &p2027_w, &p2027_h);
-
-    size_t ws_open = 0, priv_open = 0;
-    niro_get_process_memory_kb(&ws_open, &priv_open);
-
-    HDC screen_dc = GetDC(NULL);
-    int view_w = 1024, view_h = 768;
-    HDC mem_dc = CreateCompatibleDC(screen_dc);
-    HBITMAP mem_bmp = CreateCompatibleBitmap(screen_dc, view_w, view_h);
-    SelectObject(mem_dc, mem_bmp);
-
-    double ppp = 96.0 / 72.0;
-    int32_t deep_page = page_count > 2500 ? 2500 : page_count - 1;
-
-    double sp1_start = niro_now_ms();
-    pdf_engine_paint_single_page(eng, mem_dc, 0, view_w, view_h, &vp, 0, 0, 0, ppp, THEME_LIGHT, NULL, 0, -1, NULL);
-    double sp1_ms = niro_now_ms() - sp1_start;
-
-    size_t ws_p0 = 0, priv_p0 = 0;
-    niro_get_process_memory_kb(&ws_p0, &priv_p0);
-
-    double sp_deep_l_start = niro_now_ms();
-    pdf_engine_paint_single_page(eng, mem_dc, 0, view_w, view_h, &vp, deep_page, 0, 0, ppp, THEME_LIGHT, NULL, 0, -1, NULL);
-    double sp_deep_l_ms = niro_now_ms() - sp_deep_l_start;
-
-    double sp_deep_s_start = niro_now_ms();
-    pdf_engine_paint_single_page(eng, mem_dc, 0, view_w, view_h, &vp, deep_page, 0, 0, ppp, THEME_SEPIA, NULL, 0, -1, NULL);
-    double sp_deep_s_ms = niro_now_ms() - sp_deep_s_start;
-
-    double sp_deep_d_start = niro_now_ms();
-    pdf_engine_paint_single_page(eng, mem_dc, 0, view_w, view_h, &vp, deep_page, 0, 0, ppp, THEME_DARK, NULL, 0, -1, NULL);
-    double sp_deep_d_ms = niro_now_ms() - sp_deep_d_start;
-
-    double deep_y = viewport_get_page_y_px(&vp, deep_page, ppp);
-    double ct_deep_l_start = niro_now_ms();
-    pdf_engine_paint_viewport(eng, mem_dc, 0, view_w, view_h, &vp, 0, deep_y, ppp, THEME_LIGHT, false, NULL, 0, -1, NULL);
-    double ct_deep_l_ms = niro_now_ms() - ct_deep_l_start;
-
-    pdf_engine_trim_memory(eng);
-    size_t mu_idle_live = 0, mu_idle_peak = 0;
-    pdf_engine_get_mupdf_mem(eng, &mu_idle_live, &mu_idle_peak);
-    size_t ws_idle = 0, priv_idle = 0;
-    niro_get_process_memory_kb(&ws_idle, &priv_idle);
-
-    SearchClient *sc = search_client_create(NULL);
-    search_client_start(sc, eng, query_w, 0, false);
-
-    size_t peak_ui_ws = ws_idle, peak_ui_priv = priv_idle;
-    while (search_client_is_running(sc)) {
-        size_t wu = 0, pu = 0;
-        niro_get_process_memory_kb(&wu, &pu);
-        if (wu > peak_ui_ws) peak_ui_ws = wu;
-        if (pu > peak_ui_priv) peak_ui_priv = pu;
-        Sleep(15);
-    }
-    search_client_wait(sc);
-
-    int32_t matches = search_client_match_count(sc);
-    double first_ms = search_client_first_match_ms(sc);
-    double total_ms = search_client_total_ms(sc);
-
-    Sleep(200);
-    pdf_engine_trim_memory(eng);
-    size_t mu_after_live = 0, mu_after_peak = 0;
-    pdf_engine_get_mupdf_mem(eng, &mu_after_live, &mu_after_peak);
-    size_t ws_after = 0, priv_after = 0;
-    niro_get_process_memory_kb(&ws_after, &priv_after);
-
-    BENCH_LOG("=== NIROPDF v2.0.0 NATIVE C BENCHMARK ===\n");
-    BENCH_LOG("Pages:                  %d (p.1: %.0fx%.0f pt | p.2027: %.0fx%.0f pt)\n", page_count, p0w, p0h, p2027_w, p2027_h);
-    BENCH_LOG("Open time:              %.2f ms\n", open_ms);
-    BENCH_LOG("Outline load:           %.2f ms (%d nodes)\n", ol_ms, ol_nodes);
-    BENCH_LOG("Single p.1 (Light):     %.2f ms\n", sp1_ms);
-    BENCH_LOG("Single p.%d (Light):   %.2f ms\n", deep_page + 1, sp_deep_l_ms);
-    BENCH_LOG("Single p.%d (Sepia):   %.2f ms\n", deep_page + 1, sp_deep_s_ms);
-    BENCH_LOG("Single p.%d (Dark):    %.2f ms\n", deep_page + 1, sp_deep_d_ms);
-    BENCH_LOG("Continuous p.%d (L):   %.2f ms\n", deep_page + 1, ct_deep_l_ms);
-    BENCH_LOG("MuPDF heap after open:  Live %.2f MB | Peak %.2f MB\n", mu_open_live / 1024.0, mu_open_peak / 1024.0);
-    BENCH_LOG("MuPDF heap after trim:  Live %.2f MB | Peak %.2f MB\n", mu_idle_live / 1024.0, mu_idle_peak / 1024.0);
-    BENCH_LOG("MuPDF heap post-search: Live %.2f MB | Peak %.2f MB\n", mu_after_live / 1024.0, mu_after_peak / 1024.0);
-    BENCH_LOG("Startup RAM:            WS %.2f MB | Private %.2f MB\n", ws0 / 1024.0, priv0 / 1024.0);
-    BENCH_LOG("After Open+Outline RAM: WS %.2f MB | Private %.2f MB\n", ws_open / 1024.0, priv_open / 1024.0);
-    BENCH_LOG("After Render p.1:       WS %.2f MB | Private %.2f MB\n", ws_p0 / 1024.0, priv_p0 / 1024.0);
-    BENCH_LOG("Idle RAM (trimmed):     WS %.2f MB | Private %.2f MB\n", ws_idle / 1024.0, priv_idle / 1024.0);
-    BENCH_LOG("Search matches:         %d\n", matches);
-    BENCH_LOG("Search 1st match:       %.2f ms\n", first_ms);
-    BENCH_LOG("Search total time:      %.2f ms\n", total_ms);
-    BENCH_LOG("TOTAL Peak (search):    WS %.2f MB | Private %.2f MB\n", peak_ui_ws / 1024.0, peak_ui_priv / 1024.0);
-    BENCH_LOG("TOTAL After Search:     WS %.2f MB | Private %.2f MB\n", ws_after / 1024.0, priv_after / 1024.0);
-    BENCH_LOG("Matches array RAM:      %.2f KB (%d x 20 bytes)\n", (matches * 20.0) / 1024.0, matches);
-    BENCH_LOG("Viewport array RAM:     %.2f KB (%d x 12 bytes)\n", (page_count * 12.0) / 1024.0, page_count);
-
-    search_client_destroy(sc);
-    DeleteObject(mem_bmp);
-    DeleteDC(mem_dc);
-    ReleaseDC(NULL, screen_dc);
-    viewport_free(&vp);
-    pdf_engine_destroy(eng);
-    if (h_file != INVALID_HANDLE_VALUE) CloseHandle(h_file);
-#undef BENCH_LOG
-    return 0;
-}
-
 int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPWSTR lpCmdLine, int nCmdShow) {
     (void)hPrevInstance;
     (void)lpCmdLine;
 
     int argc = 0;
     wchar_t **argv = CommandLineToArgvW(GetCommandLineW(), &argc);
+
+    if (argv && argc >= 2 && wcscmp(argv[1], L"--selftest") == 0) {
+        int code = run_selftest();
+        LocalFree(argv);
+        return code;
+    }
 
     if (argv && argc >= 4 && wcscmp(argv[1], L"--bench") == 0) {
         const wchar_t *out_file = argc >= 5 ? argv[4] : NULL;
@@ -3299,8 +2654,13 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPWSTR lpCmdLi
                 mark_current_page_as_appendix(&app);
                 continue;
             }
+            if (ctrl && shift && msg.wParam == 'L') {
+                toggle_language(&app);
+                continue;
+            }
             if (ctrl && !alt) {
                 if (msg.wParam == 'O') { prompt_open_pdf(&app); continue; }
+                if (msg.wParam == 'P' && has_doc(&app)) { do_print_active(&app); continue; }
                 if (msg.wParam == 'W' && app.tabs.active_index >= 0) { close_tab(&app, app.tabs.active_index); continue; }
                 if (msg.wParam == 'B' && has_doc(&app)) { SendMessageW(hwnd, WM_COMMAND, IDC_BTN_SIDEBAR, 0); continue; }
                 if (msg.wParam == 'F' && has_doc(&app)) { toggle_search_bar(&app, true); continue; }
@@ -3313,7 +2673,7 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPWSTR lpCmdLi
                 if ((msg.wParam == '2' || msg.wParam == VK_NUMPAD2) && has_doc(&app)) { set_zoom_mode(&app, ZOOM_FIT_WIDTH); continue; }
                 if ((msg.wParam == VK_OEM_PLUS || msg.wParam == VK_ADD) && has_doc(&app)) { set_manual_zoom(&app, app.zoom * 1.15); continue; }
                 if ((msg.wParam == VK_OEM_MINUS || msg.wParam == VK_SUBTRACT) && has_doc(&app)) { set_manual_zoom(&app, app.zoom / 1.15); continue; }
-                if (msg.wParam == 'C' && has_doc(&app) && app.sel.char_count > 0 && focus != app.edit_page && focus != app.edit_search) {
+                if (msg.wParam == 'C' && has_doc(&app) && app.sel.char_count > 0 && focus != app.edit_page && focus != search_overlay_get_edit(app.search_ov)) {
                     copy_selected_text(&app);
                     continue;
                 }
@@ -3340,7 +2700,7 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPWSTR lpCmdLi
                 SetFocus(hwnd);
                 continue;
             }
-            if (msg.wParam == VK_RETURN && focus == app.edit_search) {
+            if (msg.wParam == VK_RETURN && focus == search_overlay_get_edit(app.search_ov)) {
                 if (app.search_debounce_pending) {
                     KillTimer(hwnd, IDT_SEARCH_DEBOUNCE);
                     app.search_debounce_pending = false;
@@ -3353,7 +2713,7 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPWSTR lpCmdLi
                 continue;
             }
 
-            if (has_doc(&app) && focus != app.edit_page && focus != app.edit_search) {
+            if (has_doc(&app) && focus != app.edit_page && focus != search_overlay_get_edit(app.search_ov)) {
                 if (app.view_mode == VIEW_SINGLE_PAGE) {
                     if (msg.wParam == VK_NEXT || msg.wParam == VK_RIGHT || (msg.wParam == VK_SPACE && !shift)) {
                         go_to_page(&app, app.current_page + 1, false, false);

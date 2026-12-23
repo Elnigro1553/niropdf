@@ -1613,3 +1613,150 @@ wchar_t *pdf_engine_copy_selection_text(PdfEngineState *eng, int32_t page_index,
     UI_UNLOCK(eng);
     return buf;
 }
+
+/* --- Banded printing (capped at 300 DPI to prevent huge spikes on 1200 DPI printers) --- */
+
+bool pdf_engine_render_page_for_print(PdfEngineState *eng, HDC printer_dc, int32_t page_index, int32_t rot_steps) {
+    if (!eng || !printer_dc || page_index < 0) return false;
+    UI_LOCK(eng);
+    if (!eng->doc || page_index >= eng->page_count) { UI_UNLOCK(eng); return false; }
+
+    int pr_w = GetDeviceCaps(printer_dc, HORZRES);
+    int pr_h = GetDeviceCaps(printer_dc, VERTRES);
+    int dpi_x = GetDeviceCaps(printer_dc, LOGPIXELSX);
+    int dpi_y = GetDeviceCaps(printer_dc, LOGPIXELSY);
+    if (pr_w <= 0 || pr_h <= 0) { UI_UNLOCK(eng); return false; }
+    if (dpi_x <= 0) dpi_x = 300;
+    if (dpi_y <= 0) dpi_y = 300;
+
+    bool ok = false;
+    fz_page *page = NULL;
+    fz_display_list *dl = NULL;
+    uint8_t *band = NULL;
+
+    fz_try(eng->ctx) {
+        page = fz_load_page(eng->ctx, eng->doc, page_index);
+        fz_rect bounds = fz_bound_page(eng->ctx, page);
+        float raw_w = (bounds.x1 > bounds.x0) ? (bounds.x1 - bounds.x0) : 612.0f;
+        float raw_h = (bounds.y1 > bounds.y0) ? (bounds.y1 - bounds.y0) : 792.0f;
+        int norm_rot = ((rot_steps % 4) + 4) % 4;
+        bool swap = (norm_rot == 1 || norm_rot == 3);
+        double page_w_pt = swap ? raw_h : raw_w;
+        double page_h_pt = swap ? raw_w : raw_h;
+
+        /* Fit inside printable area preserving aspect ratio */
+        double dest_scale = fmin((double)pr_w / page_w_pt, (double)pr_h / page_h_pt);
+        int dest_w = (int)floor(page_w_pt * dest_scale);
+        int dest_h = (int)floor(page_h_pt * dest_scale);
+        if (dest_w < 1) dest_w = 1;
+        if (dest_h < 1) dest_h = 1;
+        int dest_x0 = (pr_w - dest_w) / 2;
+        int dest_y0 = (pr_h - dest_h) / 2;
+
+        /* Cap raster resolution at 300 DPI */
+        double eff_dpi = fmin(300.0, fmax((double)dpi_x, (double)dpi_y));
+        double rast_px_per_pt = eff_dpi / 72.0;
+        int rast_w = (int)ceil(page_w_pt * rast_px_per_pt);
+        int rast_h = (int)ceil(page_h_pt * rast_px_per_pt);
+        if (rast_w > dest_w) {
+            rast_w = dest_w;
+            rast_h = dest_h;
+            rast_px_per_pt = dest_scale;
+        }
+        if (rast_w < 1) rast_w = 1;
+        if (rast_h < 1) rast_h = 1;
+
+        dl = build_page_display_list(eng->ctx, page, bounds);
+        if (!dl) fz_throw(eng->ctx, FZ_ERROR_GENERIC, "display list fail");
+
+        const int BAND_H = 256;
+        band = (uint8_t *)malloc((size_t)rast_w * (size_t)BAND_H * 4);
+        if (!band) fz_throw(eng->ctx, FZ_ERROR_GENERIC, "oom");
+
+        BITMAPINFO bmi;
+        memset(&bmi, 0, sizeof(bmi));
+        bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+        bmi.bmiHeader.biWidth = rast_w;
+        bmi.bmiHeader.biPlanes = 1;
+        bmi.bmiHeader.biBitCount = 32;
+        bmi.bmiHeader.biCompression = BI_RGB;
+
+        for (int by = 0; by < rast_h; by += BAND_H) {
+            int bh = rast_h - by;
+            if (bh > BAND_H) bh = BAND_H;
+
+            fz_irect bbox = { 0, 0, rast_w, bh };
+            fz_pixmap *pix = fz_new_pixmap_with_bbox_and_data(eng->ctx, fz_device_bgr(eng->ctx), bbox, NULL, 1, band);
+            fz_device *dev = NULL;
+            fz_try(eng->ctx) {
+                fz_clear_pixmap_with_value(eng->ctx, pix, 255);
+                fz_matrix ctm = pdf_compute_page_matrix(bounds, norm_rot, rast_px_per_pt, 0.0f, (float)(-by));
+                fz_rect scissor = { 0.0f, 0.0f, (float)rast_w, (float)bh };
+                dev = fz_new_draw_device(eng->ctx, fz_identity, pix);
+                fz_run_display_list(eng->ctx, dl, dev, ctm, scissor, NULL);
+                fz_close_device(eng->ctx, dev);
+            }
+            fz_always(eng->ctx) {
+                fz_drop_device(eng->ctx, dev);
+                fz_drop_pixmap(eng->ctx, pix);
+            }
+            fz_catch(eng->ctx) {
+                fz_rethrow(eng->ctx);
+            }
+
+            bmi.bmiHeader.biHeight = -bh;
+            int dy0 = dest_y0 + (int)lround(((double)by / (double)rast_h) * (double)dest_h);
+            int dy1 = dest_y0 + (int)lround(((double)(by + bh) / (double)rast_h) * (double)dest_h);
+            int dh = dy1 - dy0;
+            if (dh < 1) dh = 1;
+            StretchDIBits(printer_dc, dest_x0, dy0, dest_w, dh, 0, 0, rast_w, bh, band, &bmi, DIB_RGB_COLORS, SRCCOPY);
+        }
+        ok = true;
+    }
+    fz_always(eng->ctx) {
+        free(band);
+        fz_drop_display_list(eng->ctx, dl);
+        fz_drop_page(eng->ctx, page);
+    }
+    fz_catch(eng->ctx) {
+        ok = false;
+    }
+    pdf_purge_all_caches(eng);
+    UI_UNLOCK(eng);
+    return ok;
+}
+
+bool pdf_engine_create_encrypted_test_pdf(const wchar_t *src_pdf, const wchar_t *dst_pdf, const char *user_pw) {
+    if (!src_pdf || !dst_pdf || !user_pw || !user_pw[0]) return false;
+    char *src_u8 = niro_wide_to_utf8(src_pdf);
+    char *dst_u8 = niro_wide_to_utf8(dst_pdf);
+    if (!src_u8 || !dst_u8) { free(src_u8); free(dst_u8); return false; }
+
+    bool ok = false;
+    fz_context *ctx = fz_new_context(NULL, NULL, FZ_STORE_DEFAULT);
+    if (ctx) {
+        fz_document *doc = NULL;
+        fz_try(ctx) {
+            fz_register_document_handlers(ctx);
+            doc = fz_open_document(ctx, src_u8);
+            pdf_document *pdoc = pdf_specifics(ctx, doc);
+            if (!pdoc) fz_throw(ctx, FZ_ERROR_GENERIC, "not pdf");
+            pdf_write_options opts = pdf_default_write_options;
+            opts.do_encrypt = PDF_ENCRYPT_AES_128;
+            strncpy_s(opts.opwd_utf8, sizeof(opts.opwd_utf8), user_pw, _TRUNCATE);
+            strncpy_s(opts.upwd_utf8, sizeof(opts.upwd_utf8), user_pw, _TRUNCATE);
+            pdf_save_document(ctx, pdoc, dst_u8, &opts);
+            ok = true;
+        }
+        fz_always(ctx) {
+            fz_drop_document(ctx, doc);
+        }
+        fz_catch(ctx) {
+            ok = false;
+        }
+        fz_drop_context(ctx);
+    }
+    free(src_u8);
+    free(dst_u8);
+    return ok;
+}

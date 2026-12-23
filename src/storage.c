@@ -1,4 +1,5 @@
 #include "storage.h"
+#include "i18n.h"
 
 static bool get_store_dir(wchar_t *out_dir, size_t cap) {
     wchar_t base[MAX_PATH];
@@ -121,6 +122,7 @@ static void json_append_escaped(char *dst, size_t cap, size_t *pos, const char *
 void storage_load_settings(AppSettings *out) {
     out->theme = THEME_LIGHT;
     out->view_mode = VIEW_SINGLE_PAGE;
+    out->language = LANG_AUTO;
 
     wchar_t dir[MAX_PATH], path[MAX_PATH];
     if (!get_store_dir(dir, MAX_PATH)) return;
@@ -140,6 +142,12 @@ void storage_load_settings(AppSettings *out) {
         if (*v == '1' || strncmp(v, "\"Continuous\"", 12) == 0) out->view_mode = VIEW_CONTINUOUS;
         else out->view_mode = VIEW_SINGLE_PAGE;
     }
+    if (json_find_key_in_object(json, json + len, "Language", &v)) {
+        int lv = atoi(v);
+        if (lv == LANG_ES || strncmp(v, "\"es\"", 4) == 0) out->language = LANG_ES;
+        else if (lv == LANG_EN || strncmp(v, "\"en\"", 4) == 0) out->language = LANG_EN;
+        else out->language = LANG_AUTO;
+    }
     free(json);
 }
 
@@ -151,8 +159,8 @@ void storage_save_settings(const AppSettings *settings) {
 
     char buf[256];
     int n = snprintf(buf, sizeof(buf),
-        "{\r\n  \"Theme\": %d,\r\n  \"ViewMode\": %d\r\n}\r\n",
-        (int)settings->theme, (int)settings->view_mode);
+        "{\r\n  \"Theme\": %d,\r\n  \"ViewMode\": %d,\r\n  \"Language\": %d\r\n}\r\n",
+        (int)settings->theme, (int)settings->view_mode, (int)settings->language);
     if (n > 0) write_file_utf8(path, buf, (size_t)n);
 }
 
@@ -348,21 +356,27 @@ void storage_format_relative_utc(const char *iso_utc, wchar_t *out, size_t cap) 
         if (un.QuadPart >= ul.QuadPart) {
             ULONGLONG diff_days = (un.QuadPart - ul.QuadPart) / DAY_100NS;
             if (diff_days == 0) {
-                swprintf(out, cap, L"Hoy, %02d:%02d", (int)loc.wHour, (int)loc.wMinute);
+                swprintf(out, cap, i18n_is_en() ? L"Today, %02d:%02d" : L"Hoy, %02d:%02d", (int)loc.wHour, (int)loc.wMinute);
                 return;
             }
             if (diff_days == 1) {
-                swprintf(out, cap, L"Ayer, %02d:%02d", (int)loc.wHour, (int)loc.wMinute);
+                swprintf(out, cap, i18n_is_en() ? L"Yesterday, %02d:%02d" : L"Ayer, %02d:%02d", (int)loc.wHour, (int)loc.wMinute);
                 return;
             }
         }
     }
 
-    static const wchar_t *MONTHS[12] = {
+    static const wchar_t *MONTHS_ES[12] = {
         L"ene", L"feb", L"mar", L"abr", L"may", L"jun",
         L"jul", L"ago", L"sep", L"oct", L"nov", L"dic"
     };
-    const wchar_t *mstr = (loc.wMonth >= 1 && loc.wMonth <= 12) ? MONTHS[loc.wMonth - 1] : L"";
+    static const wchar_t *MONTHS_EN[12] = {
+        L"Jan", L"Feb", L"Mar", L"Apr", L"May", L"Jun",
+        L"Jul", L"Aug", L"Sep", L"Oct", L"Nov", L"Dec"
+    };
+    const wchar_t *mstr = (loc.wMonth >= 1 && loc.wMonth <= 12)
+        ? (i18n_is_en() ? MONTHS_EN[loc.wMonth - 1] : MONTHS_ES[loc.wMonth - 1])
+        : L"";
     swprintf(out, cap, L"%d %s %04d", (int)loc.wDay, mstr, (int)loc.wYear);
 }
 

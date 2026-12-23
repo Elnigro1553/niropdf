@@ -1,5 +1,6 @@
 #include "appendix_win.h"
 #include "ui_chrome.h"
+#include "i18n.h"
 #include <commctrl.h>
 
 #define IDC_AP_COMBO   3001
@@ -117,12 +118,12 @@ static void ap_sync_ui(AppendixWindow *aw) {
     wchar_t pbuf[32];
     swprintf(pbuf, 32, L"%d", aw->current_page + 1);
     SetWindowTextW(aw->edit_page, pbuf);
-    SetWindowTextW(aw->btn_pin, aw->pinned ? L"Fijado" : L"Fijar");
+    SetWindowTextW(aw->btn_pin, aw->pinned ? i18n_tr(STR_AP_PINNED) : i18n_tr(STR_AP_PIN));
     int pc = pdf_engine_page_count(aw->eng);
     swprintf(pbuf, 32, L"/ %d", pc);
     SetWindowTextW(aw->lbl_total, pbuf);
     if (aw->fit_width) {
-        swprintf(pbuf, 32, L"Ancho (%.0f%%)", aw->zoom * 100.0);
+        swprintf(pbuf, 32, L"%s (%.0f%%)", i18n_tr(STR_TB_FIT_WIDTH), aw->zoom * 100.0);
         SetWindowTextW(aw->btn_fitw, pbuf);
     } else {
         swprintf(pbuf, 32, L"%.0f%%", aw->zoom * 100.0);
@@ -200,9 +201,9 @@ static LRESULT CALLBACK AppendixWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPAR
             aw->lbl_total = CreateWindowW(L"STATIC", L"/ 0", WS_CHILD | WS_VISIBLE | SS_LEFT, 0, 0, 10, 10, hwnd, (HMENU)IDC_AP_TOTAL, NULL, NULL);
             aw->btn_next = CreateWindowW(L"BUTTON", L"►", WS_CHILD | WS_VISIBLE | BS_OWNERDRAW, 0, 0, 10, 10, hwnd, (HMENU)IDC_AP_NEXT, NULL, NULL);
             aw->btn_zout = CreateWindowW(L"BUTTON", L"-", WS_CHILD | WS_VISIBLE | BS_OWNERDRAW, 0, 0, 10, 10, hwnd, (HMENU)IDC_AP_ZOUT, NULL, NULL);
-            aw->btn_fitw = CreateWindowW(L"BUTTON", L"Ancho", WS_CHILD | WS_VISIBLE | BS_OWNERDRAW, 0, 0, 10, 10, hwnd, (HMENU)IDC_AP_FITW, NULL, NULL);
+            aw->btn_fitw = CreateWindowW(L"BUTTON", i18n_tr(STR_TB_FIT_WIDTH), WS_CHILD | WS_VISIBLE | BS_OWNERDRAW, 0, 0, 10, 10, hwnd, (HMENU)IDC_AP_FITW, NULL, NULL);
             aw->btn_zin  = CreateWindowW(L"BUTTON", L"+", WS_CHILD | WS_VISIBLE | BS_OWNERDRAW, 0, 0, 10, 10, hwnd, (HMENU)IDC_AP_ZIN, NULL, NULL);
-            aw->btn_pin  = CreateWindowW(L"BUTTON", L"Fijar", WS_CHILD | WS_VISIBLE | BS_OWNERDRAW, 0, 0, 10, 10, hwnd, (HMENU)IDC_AP_PIN, NULL, NULL);
+            aw->btn_pin  = CreateWindowW(L"BUTTON", i18n_tr(STR_AP_PIN), WS_CHILD | WS_VISIBLE | BS_OWNERDRAW, 0, 0, 10, 10, hwnd, (HMENU)IDC_AP_PIN, NULL, NULL);
 
             HWND ctrls[] = { aw->combo, aw->btn_prev, aw->edit_page, aw->lbl_total, aw->btn_next, aw->btn_zout, aw->btn_fitw, aw->btn_zin, aw->btn_pin };
             for (size_t i = 0; i < sizeof(ctrls) / sizeof(ctrls[0]); i++)
@@ -636,18 +637,18 @@ bool appendix_prompt_name(
     int y = orc.top + ((orc.bottom - orc.top) - h) / 2;
 
     HWND dlg = CreateWindowExW(
-        WS_EX_DLGMODALFRAME, L"NiroAppendixPrompt", L"Marcar apéndice",
+        WS_EX_DLGMODALFRAME, L"NiroAppendixPrompt", i18n_tr(STR_AP_PROMPT_TITLE),
         WS_POPUP | WS_CAPTION | WS_SYSMENU, x, y, w, h,
         owner, NULL, GetModuleHandleW(NULL), &st);
     apply_dwm_theme(dlg, theme);
 
     wchar_t label[128];
-    swprintf(label, 128, L"Nombre del apéndice (inicia en pág. %d):", page_number);
+    swprintf(label, 128, i18n_tr(STR_AP_PROMPT_LABEL_FMT), page_number);
     int pad = (int)lround(16.0 * dpi_scale);
     HWND lbl = CreateWindowW(L"STATIC", label, WS_CHILD | WS_VISIBLE, pad, pad, w - pad * 2 - 16, (int)lround(20.0 * dpi_scale), dlg, NULL, NULL, NULL);
     st.edit = CreateWindowExW(0, L"EDIT", default_name, WS_CHILD | WS_VISIBLE | ES_AUTOHSCROLL | WS_TABSTOP, pad + 4, pad + (int)lround(29.0 * dpi_scale), w - pad * 2 - 24, (int)lround(18.0 * dpi_scale), dlg, NULL, NULL, NULL);
-    HWND okb = CreateWindowW(L"BUTTON", L"Guardar", WS_CHILD | WS_VISIBLE | BS_OWNERDRAW | WS_TABSTOP, w - pad - (int)lround(186.0 * dpi_scale), pad + (int)lround(64.0 * dpi_scale), (int)lround(84.0 * dpi_scale), (int)lround(28.0 * dpi_scale), dlg, (HMENU)IDOK, NULL, NULL);
-    HWND cnb = CreateWindowW(L"BUTTON", L"Cancelar", WS_CHILD | WS_VISIBLE | BS_OWNERDRAW | WS_TABSTOP, w - pad - (int)lround(96.0 * dpi_scale), pad + (int)lround(64.0 * dpi_scale), (int)lround(84.0 * dpi_scale), (int)lround(28.0 * dpi_scale), dlg, (HMENU)IDCANCEL, NULL, NULL);
+    HWND okb = CreateWindowW(L"BUTTON", i18n_tr(STR_DLG_SAVE), WS_CHILD | WS_VISIBLE | BS_OWNERDRAW | WS_TABSTOP, w - pad - (int)lround(186.0 * dpi_scale), pad + (int)lround(64.0 * dpi_scale), (int)lround(84.0 * dpi_scale), (int)lround(28.0 * dpi_scale), dlg, (HMENU)IDOK, NULL, NULL);
+    HWND cnb = CreateWindowW(L"BUTTON", i18n_tr(STR_DLG_CANCEL), WS_CHILD | WS_VISIBLE | BS_OWNERDRAW | WS_TABSTOP, w - pad - (int)lround(96.0 * dpi_scale), pad + (int)lround(64.0 * dpi_scale), (int)lround(84.0 * dpi_scale), (int)lround(28.0 * dpi_scale), dlg, (HMENU)IDCANCEL, NULL, NULL);
     ui_subclass_hover_button(okb);
     ui_subclass_hover_button(cnb);
 

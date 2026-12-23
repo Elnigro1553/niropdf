@@ -1,5 +1,6 @@
 #include "sidebar.h"
 #include "ui_chrome.h"
+#include "i18n.h"
 #include <commctrl.h>
 
 #define MAX_THUMB_CACHE 16
@@ -323,9 +324,9 @@ static LRESULT CALLBACK SidebarHostProc(HWND hwnd, UINT msg, WPARAM wParam, LPAR
             SetBkMode(hdc, TRANSPARENT);
             HFONT oldf = (HFONT)SelectObject(hdc, sb->font);
             SetTextColor(hdc, sb->active_tab == 0 ? pal.btn_active_fg : pal.text_secondary);
-            DrawTextW(hdc, L"Índice", -1, &r0, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+            DrawTextW(hdc, i18n_tr(STR_SB_BOOKMARKS), -1, &r0, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
             SetTextColor(hdc, sb->active_tab == 1 ? pal.btn_active_fg : pal.text_secondary);
-            DrawTextW(hdc, L"Miniaturas", -1, &r1, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+            DrawTextW(hdc, i18n_tr(STR_SB_THUMBNAILS), -1, &r1, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
 
             /* Empty bookmarks state message */
             if (sb->active_tab == 0 && sb->outline_loaded && !sb->has_outline_items) {
@@ -335,7 +336,7 @@ static LRESULT CALLBACK SidebarHostProc(HWND hwnd, UINT msg, WPARAM wParam, LPAR
                 DeleteObject(bbg);
                 RECT msg_rc = { 16, tab_h + 24, w - 17, rc.bottom - 16 };
                 SetTextColor(hdc, pal.text_secondary);
-                DrawTextW(hdc, L"Este documento no contiene índice.", -1, &msg_rc, DT_CENTER | DT_TOP | DT_WORDBREAK);
+                DrawTextW(hdc, i18n_tr(STR_SB_EMPTY_BOOKMARKS), -1, &msg_rc, DT_CENTER | DT_TOP | DT_WORDBREAK);
             }
             SelectObject(hdc, oldf);
 

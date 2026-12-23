@@ -1,0 +1,474 @@
+#include "bench.h"
+#include "pdf_engine.h"
+#include "search_ipc.h"
+#include "viewport.h"
+#include "storage.h"
+#include "i18n.h"
+
+static void st_log(HANDLE h_out, const char *fmt, ...) {
+    char buf[512];
+    va_list ap;
+    va_start(ap, fmt);
+    int n = vsnprintf(buf, sizeof(buf), fmt, ap);
+    va_end(ap);
+    if (n > 0) {
+        DWORD wr = 0;
+        if (h_out && h_out != INVALID_HANDLE_VALUE) WriteFile(h_out, buf, (DWORD)n, &wr, NULL);
+    }
+}
+
+static bool write_bytes_file(const wchar_t *path_w, const void *data, size_t len) {
+    HANDLE h = CreateFileW(path_w, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+    if (h == INVALID_HANDLE_VALUE) return false;
+    DWORD wr = 0;
+    BOOL ok = (len == 0) ? TRUE : WriteFile(h, data, (DWORD)len, &wr, NULL);
+    CloseHandle(h);
+    return ok && (len == 0 || wr == (DWORD)len);
+}
+
+/* Generates a valid 3-page WinAnsi Spanish PDF with exact xref offsets */
+static bool create_mini_spanish_pdf(const wchar_t *path_w) {
+    char buf[8192];
+    size_t pos = 0;
+    size_t offs[10];
+    int nobj = 0;
+
+    pos += (size_t)snprintf(buf + pos, sizeof(buf) - pos, "%%PDF-1.4\n");
+
+    offs[nobj++] = pos;
+    pos += (size_t)snprintf(buf + pos, sizeof(buf) - pos, "1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n");
+
+    offs[nobj++] = pos;
+    pos += (size_t)snprintf(buf + pos, sizeof(buf) - pos, "2 0 obj\n<< /Type /Pages /Count 3 /Kids [ 4 0 R 6 0 R 8 0 R ] >>\nendobj\n");
+
+    offs[nobj++] = pos;
+    pos += (size_t)snprintf(buf + pos, sizeof(buf) - pos, "3 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>\nendobj\n");
+
+    /* WinAnsi bytes: e9=é, fa=ú, f1=ñ, f3=ó */
+    const char *pages_txt[3] = {
+        "BT /F1 14 Tf 50 700 Td (Hola Jes\xfa" "s y ni\xf1" "o en el cami\xf3" "n) Tj ET",
+        "BT /F1 14 Tf 50 700 Td (Segunda p\xe1" "gina: Jesus sin tilde y nino sin ene) Tj ET",
+        "BT /F1 14 Tf 50 700 Td (Tercera pagina limpia para impresion) Tj ET"
+    };
+    for (int i = 0; i < 3; i++) {
+        int pobj = 4 + i * 2;
+        int cobj = pobj + 1;
+        size_t slen = strlen(pages_txt[i]);
+        offs[nobj++] = pos;
+        pos += (size_t)snprintf(buf + pos, sizeof(buf) - pos,
+            "%d 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 400 800] /Resources << /Font << /F1 3 0 R >> >> /Contents %d 0 R >>\nendobj\n",
+            pobj, cobj);
+        offs[nobj++] = pos;
+        pos += (size_t)snprintf(buf + pos, sizeof(buf) - pos,
+            "%d 0 obj\n<< /Length %zu >>\nstream\n%s\nendstream\nendobj\n",
+            cobj, slen, pages_txt[i]);
+    }
+
+    size_t xref_pos = pos;
+    pos += (size_t)snprintf(buf + pos, sizeof(buf) - pos, "xref\n0 %d\n0000000000 65535 f \n", nobj + 1);
+    for (int i = 0; i < nobj; i++) {
+        pos += (size_t)snprintf(buf + pos, sizeof(buf) - pos, "%010zu 00000 n \n", offs[i]);
+    }
+    pos += (size_t)snprintf(buf + pos, sizeof(buf) - pos,
+        "trailer\n<< /Size %d /Root 1 0 R >>\nstartxref\n%zu\n%%%%EOF\n",
+        nobj + 1, xref_pos);
+
+    return write_bytes_file(path_w, buf, pos);
+}
+
+static void delete_dir_contents(const wchar_t *dir) {
+    wchar_t pat[MAX_PATH * 2];
+    swprintf(pat, MAX_PATH * 2, L"%s\\*", dir);
+    WIN32_FIND_DATAW fd;
+    HANDLE h = FindFirstFileW(pat, &fd);
+    if (h == INVALID_HANDLE_VALUE) return;
+    do {
+        if (wcscmp(fd.cFileName, L".") == 0 || wcscmp(fd.cFileName, L"..") == 0) continue;
+        wchar_t full[MAX_PATH * 2];
+        swprintf(full, MAX_PATH * 2, L"%s\\%s", dir, fd.cFileName);
+        if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) {
+            delete_dir_contents(full);
+            RemoveDirectoryW(full);
+        } else {
+            DeleteFileW(full);
+        }
+    } while (FindNextFileW(h, &fd));
+    FindClose(h);
+}
+
+int run_selftest(void) {
+    AttachConsole(ATTACH_PARENT_PROCESS);
+    HANDLE h_out = GetStdHandle(STD_OUTPUT_HANDLE);
+    int fails = 0;
+
+#define ST_CHECK(cond, msg) do { \
+    if (cond) { st_log(h_out, "[PASS] %s\n", msg); } \
+    else { st_log(h_out, "[FAIL] %s\n", msg); fails++; } \
+} while (0)
+
+    wchar_t tmp_base[MAX_PATH] = {0};
+    GetTempPathW(MAX_PATH, tmp_base);
+    wchar_t test_dir[MAX_PATH * 2];
+    swprintf(test_dir, MAX_PATH * 2, L"%sniro_selftest_%lu", tmp_base, (unsigned long)GetCurrentProcessId());
+    CreateDirectoryW(test_dir, NULL);
+
+    /* Isolate LOCALAPPDATA so user settings/history are never touched */
+    wchar_t old_local[MAX_PATH] = {0};
+    GetEnvironmentVariableW(L"LOCALAPPDATA", old_local, MAX_PATH);
+    SetEnvironmentVariableW(L"LOCALAPPDATA", test_dir);
+
+    st_log(h_out, "=== NIROPDF v2.0.0 SELFTEST ===\n");
+
+    /* 1. Storage JSON round-trip & corruption resilience */
+    AppSettings s_in = { THEME_DARK, VIEW_CONTINUOUS, LANG_EN };
+    storage_save_settings(&s_in);
+    AppSettings s_out;
+    storage_load_settings(&s_out);
+    ST_CHECK(s_out.theme == THEME_DARK && s_out.view_mode == VIEW_CONTINUOUS && s_out.language == LANG_EN,
+             "storage settings.json round-trip");
+
+    HistoryEntry h1; memset(&h1, 0, sizeof(h1));
+    wcscpy_s(h1.file_path, MAX_PATH * 2, L"C:\\Libros\\Biblia \"Spa\"\\test.pdf");
+    h1.last_page_index = 41; h1.page_count = 100; h1.zoom_mode = ZOOM_FIT_PAGE; h1.zoom = 1.25; h1.rotation_steps = 1;
+    storage_upsert_history(&h1);
+
+    HistoryEntry h2; memset(&h2, 0, sizeof(h2));
+    wcscpy_s(h2.file_path, MAX_PATH * 2, L"C:\\Libros\\Segundo.pdf");
+    h2.last_page_index = 2; h2.page_count = 10; h2.zoom_mode = ZOOM_MANUAL; h2.zoom = 1.5; h2.rotation_steps = 0;
+    storage_upsert_history(&h2);
+
+    HistoryEntry list[NIRO_MAX_HISTORY];
+    int32_t hn = storage_load_history(list, NIRO_MAX_HISTORY);
+    ST_CHECK(hn == 2 && wcscmp(list[0].file_path, h2.file_path) == 0 && wcscmp(list[1].file_path, h1.file_path) == 0,
+             "storage history.json ordering & escaped quotes");
+
+    storage_remove_history(h2.file_path);
+    hn = storage_load_history(list, NIRO_MAX_HISTORY);
+    ST_CHECK(hn == 1 && list[0].last_page_index == 41, "storage history.json remove single entry");
+
+    i18n_set_language(LANG_ES);
+    wchar_t rel_es[64] = {0};
+    storage_format_relative_utc(list[0].last_opened_utc, rel_es, 64);
+    i18n_set_language(LANG_EN);
+    wchar_t rel_en[64] = {0};
+    storage_format_relative_utc(list[0].last_opened_utc, rel_en, 64);
+    ST_CHECK(wcsncmp(rel_es, L"Hoy,", 4) == 0 && wcsncmp(rel_en, L"Today,", 6) == 0,
+             "storage relative timestamp localization ES/EN");
+
+    /* Open tabs round-trip */
+    OpenTabsSession ots_in; memset(&ots_in, 0, sizeof(ots_in));
+    ots_in.count = 2; ots_in.active_index = 1;
+    wcscpy_s(ots_in.paths[0], MAX_PATH * 2, L"C:\\a.pdf");
+    wcscpy_s(ots_in.paths[1], MAX_PATH * 2, L"C:\\b.pdf");
+    storage_save_open_tabs(&ots_in);
+    OpenTabsSession ots_out;
+    bool ots_ok = storage_load_open_tabs(&ots_out);
+    ST_CHECK(ots_ok && ots_out.count == 2 && ots_out.active_index == 1, "storage open_tabs.json round-trip");
+
+    /* Appendices multi-doc */
+    AppendixEntry ap[2]; memset(ap, 0, sizeof(ap));
+    wcscpy_s(ap[0].name, 128, L"Índice"); ap[0].start_page_index = 5;
+    wcscpy_s(ap[1].name, 128, L"Notas");  ap[1].start_page_index = 9;
+    storage_save_appendices(L"C:\\doc1.pdf", ap, 2);
+    storage_save_appendices(L"C:\\doc2.pdf", ap, 1);
+    AppendixEntry ap_out[4];
+    ST_CHECK(storage_load_appendices(L"C:\\doc1.pdf", ap_out, 4) == 2 &&
+             storage_load_appendices(L"C:\\doc2.pdf", ap_out, 4) == 1,
+             "storage appendices.json multi-document");
+
+    /* Sessions round-trip */
+    ReadingSessionPlan sp; memset(&sp, 0, sizeof(sp));
+    session_generate_id(sp.id);
+    wcscpy_s(sp.name, 128, L"Estudio");
+    sp.target_minutes = 45;
+    session_add_second(&sp);
+    storage_save_sessions(&sp, 1);
+    ReadingSessionPlan sp_out[4];
+    ST_CHECK(storage_load_sessions(sp_out, 4) == 1 && sp_out[0].today_seconds == 1 && sp_out[0].target_minutes == 45,
+             "storage sessions.json round-trip");
+
+    /* Corrupted/truncated JSON resilience */
+    wchar_t bad_hist[MAX_PATH * 2];
+    swprintf(bad_hist, MAX_PATH * 2, L"%s\\LectorPdf\\history.json", test_dir);
+    const char *corrupt = "[{\"FilePath\":\"C:\\\\a\\\"b\\u00e1.pdf\",\"LastPageIndex\":9,\"PageCount\":10},{\"FilePath\":\"trunc";
+    write_bytes_file(bad_hist, corrupt, strlen(corrupt));
+    hn = storage_load_history(list, NIRO_MAX_HISTORY);
+    ST_CHECK(hn == 1, "storage JSON corruption & \\u00e1 escape resilience");
+
+    /* 2. Viewport math (4096 pages mixed heights + rotation) */
+    ViewportLayout vp;
+    viewport_init(&vp, 4096, 612.0f, 792.0f);
+    viewport_update_page_size(&vp, 100, 400.0f, 600.0f);
+    viewport_set_rotation(&vp, 1);
+    float dw = 0, dh = 0;
+    viewport_get_page_display_size(&vp, 100, &dw, &dh);
+    int32_t p_hit = viewport_page_at_y_pts(&vp, (float)(viewport_get_page_y_px(&vp, 2500, 1.0) + 10.0));
+    int32_t vis0 = 0, vis1 = 0;
+    viewport_find_visible_range(&vp, viewport_get_page_y_px(&vp, 500, 1.0), 800, 1.0, &vis0, &vis1);
+    ST_CHECK(fabsf(dw - 600.0f) < 0.1f && fabsf(dh - 400.0f) < 0.1f && p_hit == 2500 && vis0 <= 500 && vis1 >= 500,
+             "viewport 4096-page math, binary search, and rotation");
+    viewport_free(&vp);
+
+    /* 3. PDF Engine resilience & features */
+    PdfEngineState *eng = pdf_engine_create(NIRO_MUPDF_STORE_BYTES);
+    ST_CHECK(eng != NULL, "pdf_engine_create");
+
+    wchar_t p_empty[MAX_PATH * 2], p_junk[MAX_PATH * 2], p_trunc[MAX_PATH * 2], p_valid[MAX_PATH * 2], p_enc[MAX_PATH * 2];
+    swprintf(p_empty, MAX_PATH * 2, L"%s\\empty.pdf", test_dir);
+    swprintf(p_junk,  MAX_PATH * 2, L"%s\\junk.pdf",  test_dir);
+    swprintf(p_trunc, MAX_PATH * 2, L"%s\\trunc.pdf", test_dir);
+    swprintf(p_valid, MAX_PATH * 2, L"%s\\valid.pdf", test_dir);
+    swprintf(p_enc,   MAX_PATH * 2, L"%s\\enc.pdf",   test_dir);
+
+    write_bytes_file(p_empty, "", 0);
+    write_bytes_file(p_junk,  "not a pdf at all!", 17);
+    write_bytes_file(p_trunc, "%PDF-1.4\n1 0 obj\n<< /Type /Catalog", 34);
+
+    int32_t pc = 0; float pw = 0, ph = 0; bool npw = false; wchar_t err[256] = {0};
+    ST_CHECK(!pdf_engine_open_ex(eng, p_empty, NULL, &pc, &pw, &ph, &npw, err, 256), "reject 0-byte PDF cleanly");
+    ST_CHECK(!pdf_engine_open_ex(eng, p_junk,  NULL, &pc, &pw, &ph, &npw, err, 256), "reject garbage PDF cleanly");
+    ST_CHECK(!pdf_engine_open_ex(eng, p_trunc, NULL, &pc, &pw, &ph, &npw, err, 256), "reject truncated PDF cleanly");
+
+    ST_CHECK(create_mini_spanish_pdf(p_valid), "generate synthetic 3-page Spanish PDF");
+    bool opened = pdf_engine_open_ex(eng, p_valid, NULL, &pc, &pw, &ph, &npw, err, 256);
+    ST_CHECK(opened && pc == 3 && fabsf(pw - 400.0f) < 1.0f && fabsf(ph - 800.0f) < 1.0f, "open valid 3-page PDF");
+
+    /* Render Light / Sepia / Dark + thumbnail */
+    if (opened) {
+        ViewportLayout dvp;
+        viewport_init(&dvp, pc, pw, ph);
+        HDC sdc = GetDC(NULL);
+        HDC mdc = CreateCompatibleDC(sdc);
+        HBITMAP mbmp = CreateCompatibleBitmap(sdc, 512, 512);
+        SelectObject(mdc, mbmp);
+        for (int rot = 0; rot < 4; rot++) {
+            viewport_set_rotation(&dvp, rot);
+            pdf_engine_paint_single_page(eng, mdc, 0, 512, 512, &dvp, 0, 0, 0, 0.8, (ReadingTheme)(rot % 3), NULL, 0, -1, NULL);
+        }
+        pdf_engine_paint_viewport(eng, mdc, 0, 512, 512, &dvp, 0, 0, 0.5, THEME_LIGHT, false, NULL, 0, -1, NULL);
+        int tw = 0, th = 0;
+        HBITMAP tb = pdf_engine_render_thumbnail(eng, 0, 120, 160, THEME_DARK, &tw, &th);
+        ST_CHECK(tb != NULL && tw > 0 && th > 0, "render single/continuous/rotated/themed + thumbnail");
+        if (tb) DeleteObject(tb);
+        DeleteObject(mbmp);
+        DeleteDC(mdc);
+        ReleaseDC(NULL, sdc);
+        viewport_free(&dvp);
+
+        /* Accent-insensitive search respecting ñ */
+        SearchClient *sc = search_client_create(NULL);
+        search_client_start(sc, eng, L"jesus", 0, false);
+        search_client_wait(sc);
+        int32_t m_jesus = search_client_match_count(sc);
+
+        search_client_start(sc, eng, L"niño", 0, false);
+        search_client_wait(sc);
+        int32_t m_nino_tilde = search_client_match_count(sc);
+
+        search_client_start(sc, eng, L"nino", 0, false);
+        search_client_wait(sc);
+        int32_t m_nino_plain = search_client_match_count(sc);
+        search_client_destroy(sc);
+
+        ST_CHECK(m_jesus == 2 && m_nino_tilde == 1 && m_nino_plain == 1,
+                 "accent-insensitive search (jesus=2) respecting ñ (niño=1, nino=1)");
+
+        /* Char hit-test & text copy */
+        int32_t cidx = pdf_engine_hit_test_char(eng, 0, 55.0f, 98.0f, 30.0f);
+        wchar_t *copied = (cidx >= 0) ? pdf_engine_copy_selection_text(eng, 0, 0, 4) : NULL;
+        ST_CHECK(cidx >= 0 && copied != NULL && wcslen(copied) == 4, "char hit-test & selection text copy");
+        free(copied);
+    }
+
+    /* Encrypted AES-128 PDF password flow */
+    bool enc_created = pdf_engine_create_encrypted_test_pdf(p_valid, p_enc, "niro123");
+    ST_CHECK(enc_created, "create AES-128 encrypted test PDF");
+    if (enc_created) {
+        npw = false;
+        bool r_none = pdf_engine_open_ex(eng, p_enc, NULL, &pc, &pw, &ph, &npw, err, 256);
+        ST_CHECK(!r_none && npw, "encrypted PDF requests password when NULL");
+
+        npw = false;
+        bool r_bad = pdf_engine_open_ex(eng, p_enc, "wrong", &pc, &pw, &ph, &npw, err, 256);
+        ST_CHECK(!r_bad && npw, "encrypted PDF rejects wrong password");
+
+        npw = false;
+        bool r_ok = pdf_engine_open_ex(eng, p_enc, "niro123", &pc, &pw, &ph, &npw, err, 256);
+        ST_CHECK(r_ok && !npw && pc == 3, "encrypted PDF opens with valid password");
+    }
+
+    pdf_engine_destroy(eng);
+
+    /* Restore LOCALAPPDATA and remove temp dir */
+    SetEnvironmentVariableW(L"LOCALAPPDATA", old_local[0] ? old_local : NULL);
+    delete_dir_contents(test_dir);
+    RemoveDirectoryW(test_dir);
+
+    st_log(h_out, fails == 0 ? "=== SELFTEST PASSED (0 failures) ===\n" : "=== SELFTEST FAILED (%d failures) ===\n", fails);
+#undef ST_CHECK
+    return fails == 0 ? 0 : 1;
+}
+
+/* --- Reproducible benchmark (--bench <pdf> <query> [out_file]) --- */
+
+int run_benchmark(const wchar_t *pdf_path, const wchar_t *query_w, const wchar_t *out_path) {
+    HANDLE h_file = INVALID_HANDLE_VALUE;
+    if (out_path && *out_path) {
+        h_file = CreateFileW(out_path, GENERIC_WRITE, FILE_SHARE_READ, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+    }
+    AttachConsole(ATTACH_PARENT_PROCESS);
+    HANDLE h_out = GetStdHandle(STD_OUTPUT_HANDLE);
+    char line[512];
+    DWORD wr = 0;
+
+#define BENCH_LOG(...) do { \
+    int _n = snprintf(line, sizeof(line), __VA_ARGS__); \
+    if (_n > 0) { \
+        if (h_file != INVALID_HANDLE_VALUE) WriteFile(h_file, line, (DWORD)_n, &wr, NULL); \
+        else if (h_out && h_out != INVALID_HANDLE_VALUE) WriteFile(h_out, line, (DWORD)_n, &wr, NULL); \
+    } \
+} while (0)
+
+    size_t ws0 = 0, priv0 = 0;
+    niro_get_process_memory_kb(&ws0, &priv0);
+
+    PdfEngineState *eng = pdf_engine_create(NIRO_MUPDF_STORE_BYTES);
+    if (!eng) { BENCH_LOG("ERROR: pdf_engine_create failed\n"); return 1; }
+
+    double t0 = niro_now_ms();
+    int32_t page_count = 0;
+    float p0w = 0, p0h = 0;
+    wchar_t err[256] = {0};
+    if (!pdf_engine_open(eng, pdf_path, &page_count, &p0w, &p0h, err, 256)) {
+        BENCH_LOG("ERROR: open failed\n");
+        pdf_engine_destroy(eng);
+        return 1;
+    }
+    ViewportLayout vp;
+    viewport_init(&vp, page_count, p0w, p0h);
+    double open_ms = niro_now_ms() - t0;
+
+    double ol_start = niro_now_ms();
+    PdfOutlineNode *ol = pdf_engine_load_outline(eng);
+    double ol_ms = niro_now_ms() - ol_start;
+    int ol_nodes = 0;
+    if (ol) {
+        PdfOutlineNode *stack[256];
+        int top = 0;
+        stack[top++] = ol;
+        while (top > 0) {
+            PdfOutlineNode *n = stack[--top];
+            while (n) {
+                ol_nodes++;
+                if (n->first_child && top < 256) stack[top++] = n->first_child;
+                n = n->next_sibling;
+            }
+        }
+        pdf_engine_free_outline(ol);
+    }
+
+    size_t mu_open_live = 0, mu_open_peak = 0;
+    pdf_engine_get_mupdf_mem(eng, &mu_open_live, &mu_open_peak);
+    float p2027_w = 0, p2027_h = 0;
+    if (page_count > 2026) pdf_engine_get_page_size(eng, 2026, &p2027_w, &p2027_h);
+
+    size_t ws_open = 0, priv_open = 0;
+    niro_get_process_memory_kb(&ws_open, &priv_open);
+
+    HDC screen_dc = GetDC(NULL);
+    int view_w = 1024, view_h = 768;
+    HDC mem_dc = CreateCompatibleDC(screen_dc);
+    HBITMAP mem_bmp = CreateCompatibleBitmap(screen_dc, view_w, view_h);
+    SelectObject(mem_dc, mem_bmp);
+
+    double ppp = 96.0 / 72.0;
+    int32_t deep_page = page_count > 2500 ? 2500 : page_count - 1;
+
+    double sp1_start = niro_now_ms();
+    pdf_engine_paint_single_page(eng, mem_dc, 0, view_w, view_h, &vp, 0, 0, 0, ppp, THEME_LIGHT, NULL, 0, -1, NULL);
+    double sp1_ms = niro_now_ms() - sp1_start;
+
+    size_t ws_p0 = 0, priv_p0 = 0;
+    niro_get_process_memory_kb(&ws_p0, &priv_p0);
+
+    double sp_deep_l_start = niro_now_ms();
+    pdf_engine_paint_single_page(eng, mem_dc, 0, view_w, view_h, &vp, deep_page, 0, 0, ppp, THEME_LIGHT, NULL, 0, -1, NULL);
+    double sp_deep_l_ms = niro_now_ms() - sp_deep_l_start;
+
+    double sp_deep_s_start = niro_now_ms();
+    pdf_engine_paint_single_page(eng, mem_dc, 0, view_w, view_h, &vp, deep_page, 0, 0, ppp, THEME_SEPIA, NULL, 0, -1, NULL);
+    double sp_deep_s_ms = niro_now_ms() - sp_deep_s_start;
+
+    double sp_deep_d_start = niro_now_ms();
+    pdf_engine_paint_single_page(eng, mem_dc, 0, view_w, view_h, &vp, deep_page, 0, 0, ppp, THEME_DARK, NULL, 0, -1, NULL);
+    double sp_deep_d_ms = niro_now_ms() - sp_deep_d_start;
+
+    double deep_y = viewport_get_page_y_px(&vp, deep_page, ppp);
+    double ct_deep_l_start = niro_now_ms();
+    pdf_engine_paint_viewport(eng, mem_dc, 0, view_w, view_h, &vp, 0, deep_y, ppp, THEME_LIGHT, false, NULL, 0, -1, NULL);
+    double ct_deep_l_ms = niro_now_ms() - ct_deep_l_start;
+
+    pdf_engine_trim_memory(eng);
+    size_t mu_idle_live = 0, mu_idle_peak = 0;
+    pdf_engine_get_mupdf_mem(eng, &mu_idle_live, &mu_idle_peak);
+    size_t ws_idle = 0, priv_idle = 0;
+    niro_get_process_memory_kb(&ws_idle, &priv_idle);
+
+    SearchClient *sc = search_client_create(NULL);
+    search_client_start(sc, eng, query_w, 0, false);
+
+    size_t peak_ui_ws = ws_idle, peak_ui_priv = priv_idle;
+    while (search_client_is_running(sc)) {
+        size_t wu = 0, pu = 0;
+        niro_get_process_memory_kb(&wu, &pu);
+        if (wu > peak_ui_ws) peak_ui_ws = wu;
+        if (pu > peak_ui_priv) peak_ui_priv = pu;
+        Sleep(15);
+    }
+    search_client_wait(sc);
+
+    int32_t matches = search_client_match_count(sc);
+    double first_ms = search_client_first_match_ms(sc);
+    double total_ms = search_client_total_ms(sc);
+
+    Sleep(200);
+    pdf_engine_trim_memory(eng);
+    size_t mu_after_live = 0, mu_after_peak = 0;
+    pdf_engine_get_mupdf_mem(eng, &mu_after_live, &mu_after_peak);
+    size_t ws_after = 0, priv_after = 0;
+    niro_get_process_memory_kb(&ws_after, &priv_after);
+
+    BENCH_LOG("=== NIROPDF v2.0.0 NATIVE C BENCHMARK ===\n");
+    BENCH_LOG("Pages:                  %d (p.1: %.0fx%.0f pt | p.2027: %.0fx%.0f pt)\n", page_count, p0w, p0h, p2027_w, p2027_h);
+    BENCH_LOG("Open time:              %.2f ms\n", open_ms);
+    BENCH_LOG("Outline load:           %.2f ms (%d nodes)\n", ol_ms, ol_nodes);
+    BENCH_LOG("Single p.1 (Light):     %.2f ms\n", sp1_ms);
+    BENCH_LOG("Single p.%d (Light):   %.2f ms\n", deep_page + 1, sp_deep_l_ms);
+    BENCH_LOG("Single p.%d (Sepia):   %.2f ms\n", deep_page + 1, sp_deep_s_ms);
+    BENCH_LOG("Single p.%d (Dark):    %.2f ms\n", deep_page + 1, sp_deep_d_ms);
+    BENCH_LOG("Continuous p.%d (L):   %.2f ms\n", deep_page + 1, ct_deep_l_ms);
+    BENCH_LOG("MuPDF heap after open:  Live %.2f MB | Peak %.2f MB\n", mu_open_live / 1024.0, mu_open_peak / 1024.0);
+    BENCH_LOG("MuPDF heap after trim:  Live %.2f MB | Peak %.2f MB\n", mu_idle_live / 1024.0, mu_idle_peak / 1024.0);
+    BENCH_LOG("MuPDF heap post-search: Live %.2f MB | Peak %.2f MB\n", mu_after_live / 1024.0, mu_after_peak / 1024.0);
+    BENCH_LOG("Startup RAM:            WS %.2f MB | Private %.2f MB\n", ws0 / 1024.0, priv0 / 1024.0);
+    BENCH_LOG("After Open+Outline RAM: WS %.2f MB | Private %.2f MB\n", ws_open / 1024.0, priv_open / 1024.0);
+    BENCH_LOG("After Render p.1:       WS %.2f MB | Private %.2f MB\n", ws_p0 / 1024.0, priv_p0 / 1024.0);
+    BENCH_LOG("Idle RAM (trimmed):     WS %.2f MB | Private %.2f MB\n", ws_idle / 1024.0, priv_idle / 1024.0);
+    BENCH_LOG("Search matches:         %d\n", matches);
+    BENCH_LOG("Search 1st match:       %.2f ms\n", first_ms);
+    BENCH_LOG("Search total time:      %.2f ms\n", total_ms);
+    BENCH_LOG("TOTAL Peak (search):    WS %.2f MB | Private %.2f MB\n", peak_ui_ws / 1024.0, peak_ui_priv / 1024.0);
+    BENCH_LOG("TOTAL After Search:     WS %.2f MB | Private %.2f MB\n", ws_after / 1024.0, priv_after / 1024.0);
+    BENCH_LOG("Matches array RAM:      %.2f KB (%d x 20 bytes)\n", (matches * 20.0) / 1024.0, matches);
+    BENCH_LOG("Viewport array RAM:     %.2f KB (%d x 12 bytes)\n", (page_count * 12.0) / 1024.0, page_count);
+
+    search_client_destroy(sc);
+    DeleteObject(mem_bmp);
+    DeleteDC(mem_dc);
+    ReleaseDC(NULL, screen_dc);
+    viewport_free(&vp);
+    pdf_engine_destroy(eng);
+    if (h_file != INVALID_HANDLE_VALUE) CloseHandle(h_file);
+#undef BENCH_LOG
+    return 0;
+}

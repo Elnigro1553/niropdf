@@ -160,4 +160,10 @@ void pdf_engine_single_page_layout(
     double *out_total_w,
     double *out_total_h);
 
+/* Banded printing helper (capped at 300 DPI for low peak RAM) */
+bool pdf_engine_render_page_for_print(PdfEngineState *eng, HDC printer_dc, int32_t page_index, int32_t rot_steps);
+
+/* Creates an AES-128 encrypted copy of a PDF (used by --selftest) */
+bool pdf_engine_create_encrypted_test_pdf(const wchar_t *src_pdf, const wchar_t *dst_pdf, const char *user_pw);
+
 #endif /* NIRO_PDF_ENGINE_H */

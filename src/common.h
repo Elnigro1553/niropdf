@@ -105,6 +105,12 @@ typedef enum ZoomMode {
     ZOOM_MANUAL    = 2
 } ZoomMode;
 
+typedef enum AppLanguage {
+    LANG_AUTO = 0,
+    LANG_ES   = 1,
+    LANG_EN   = 2
+} AppLanguage;
+
 typedef struct ThemePalette {
     COLORREF viewport_bg;
     COLORREF surface_bg;
