@@ -3,7 +3,7 @@
 #include "i18n.h"
 #include <commctrl.h>
 
-#define SEARCH_OV_W 396
+#define SEARCH_OV_W 426
 #define SEARCH_OV_H  42
 
 struct SearchOverlay {
@@ -14,6 +14,7 @@ struct SearchOverlay {
     HWND btn_prev;
     HWND btn_next;
     HWND btn_case;
+    HWND btn_results;
     HWND btn_close;
     HWND tooltip;
     HFONT font;
@@ -33,10 +34,11 @@ static void so_rebuild_tooltips(SearchOverlay *ov) {
     DestroyWindow(ov->tooltip);
     ov->tooltip = ui_create_tooltip(ov->hwnd);
     if (!ov->tooltip) return;
-    ui_add_tooltip(ov->tooltip, ov->btn_prev,  i18n_tr(STR_TIP_PREV_MATCH));
-    ui_add_tooltip(ov->tooltip, ov->btn_next,  i18n_tr(STR_TIP_NEXT_MATCH));
-    ui_add_tooltip(ov->tooltip, ov->btn_case,  i18n_tr(STR_TIP_MATCH_CASE));
-    ui_add_tooltip(ov->tooltip, ov->btn_close, i18n_tr(STR_TIP_CLOSE_SEARCH));
+    ui_add_tooltip(ov->tooltip, ov->btn_prev,    i18n_tr(STR_TIP_PREV_MATCH));
+    ui_add_tooltip(ov->tooltip, ov->btn_next,    i18n_tr(STR_TIP_NEXT_MATCH));
+    ui_add_tooltip(ov->tooltip, ov->btn_case,    i18n_tr(STR_TIP_MATCH_CASE));
+    ui_add_tooltip(ov->tooltip, ov->btn_results, i18n_tr(STR_TIP_SEARCH_RESULTS));
+    ui_add_tooltip(ov->tooltip, ov->btn_close,   i18n_tr(STR_TIP_CLOSE_SEARCH));
 }
 
 static LRESULT CALLBACK SearchOverlayWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
@@ -178,12 +180,13 @@ SearchOverlay *search_overlay_create(HWND owner, HFONT font, ReadingTheme theme,
         return NULL;
     }
 
-    ov->edit      = CreateWindowExW(0, L"EDIT", L"", WS_CHILD | WS_VISIBLE | ES_AUTOHSCROLL, 0, 0, 10, 10, ov->hwnd, (HMENU)IDC_SO_EDIT, NULL, NULL);
-    ov->lbl       = CreateWindowW(L"STATIC", L"", WS_CHILD | WS_VISIBLE | SS_RIGHT, 0, 0, 10, 10, ov->hwnd, (HMENU)IDC_SO_LABEL, NULL, NULL);
-    ov->btn_prev  = make_so_btn(ov->hwnd, L"▲", IDC_SO_PREV);
-    ov->btn_next  = make_so_btn(ov->hwnd, L"▼", IDC_SO_NEXT);
-    ov->btn_case  = make_so_btn(ov->hwnd, L"Aa", IDC_SO_MATCH_CASE);
-    ov->btn_close = make_so_btn(ov->hwnd, L"✕", IDC_SO_CLOSE);
+    ov->edit        = CreateWindowExW(0, L"EDIT", L"", WS_CHILD | WS_VISIBLE | ES_AUTOHSCROLL, 0, 0, 10, 10, ov->hwnd, (HMENU)IDC_SO_EDIT, NULL, NULL);
+    ov->lbl         = CreateWindowW(L"STATIC", L"", WS_CHILD | WS_VISIBLE | SS_RIGHT, 0, 0, 10, 10, ov->hwnd, (HMENU)IDC_SO_LABEL, NULL, NULL);
+    ov->btn_prev    = make_so_btn(ov->hwnd, L"▲", IDC_SO_PREV);
+    ov->btn_next    = make_so_btn(ov->hwnd, L"▼", IDC_SO_NEXT);
+    ov->btn_case    = make_so_btn(ov->hwnd, L"Aa", IDC_SO_MATCH_CASE);
+    ov->btn_results = make_so_btn(ov->hwnd, L"≡", IDC_SO_RESULTS);
+    ov->btn_close   = make_so_btn(ov->hwnd, L"✕", IDC_SO_CLOSE);
 
     SendMessageW(ov->edit, WM_SETFONT, (WPARAM)font, TRUE);
     SendMessageW(ov->lbl,  WM_SETFONT, (WPARAM)font, TRUE);
@@ -224,10 +227,11 @@ void search_overlay_layout(SearchOverlay *ov, RECT vr, bool visible) {
     int obh = so_spx(ov, 26);
     int oby = (oh - obh) / 2;
     int rx = ow - so_spx(ov, 8);
-    rx -= so_spx(ov, 24); MoveWindow(ov->btn_close, rx, oby, so_spx(ov, 24), obh, TRUE); rx -= so_spx(ov, 3);
-    rx -= so_spx(ov, 28); MoveWindow(ov->btn_case,  rx, oby, so_spx(ov, 28), obh, TRUE); rx -= so_spx(ov, 3);
-    rx -= so_spx(ov, 24); MoveWindow(ov->btn_next,  rx, oby, so_spx(ov, 24), obh, TRUE); rx -= so_spx(ov, 2);
-    rx -= so_spx(ov, 24); MoveWindow(ov->btn_prev,  rx, oby, so_spx(ov, 24), obh, TRUE); rx -= so_spx(ov, 6);
+    rx -= so_spx(ov, 24); MoveWindow(ov->btn_close,   rx, oby, so_spx(ov, 24), obh, TRUE); rx -= so_spx(ov, 3);
+    rx -= so_spx(ov, 26); MoveWindow(ov->btn_results, rx, oby, so_spx(ov, 26), obh, TRUE); rx -= so_spx(ov, 3);
+    rx -= so_spx(ov, 28); MoveWindow(ov->btn_case,    rx, oby, so_spx(ov, 28), obh, TRUE); rx -= so_spx(ov, 3);
+    rx -= so_spx(ov, 24); MoveWindow(ov->btn_next,    rx, oby, so_spx(ov, 24), obh, TRUE); rx -= so_spx(ov, 2);
+    rx -= so_spx(ov, 24); MoveWindow(ov->btn_prev,    rx, oby, so_spx(ov, 24), obh, TRUE); rx -= so_spx(ov, 6);
     int lw = so_spx(ov, 68);
     MoveWindow(ov->lbl, rx - lw, oby + so_spx(ov, 5), lw, obh - so_spx(ov, 6), TRUE);
     int ex0 = so_spx(ov, 32);
@@ -252,6 +256,7 @@ void search_overlay_apply_theme(SearchOverlay *ov, ReadingTheme theme) {
         InvalidateRect(ov->btn_prev, NULL, FALSE);
         InvalidateRect(ov->btn_next, NULL, FALSE);
         InvalidateRect(ov->btn_case, NULL, FALSE);
+        InvalidateRect(ov->btn_results, NULL, FALSE);
         InvalidateRect(ov->btn_close, NULL, FALSE);
     }
 }

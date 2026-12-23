@@ -14,6 +14,7 @@ typedef struct PdfTextSelection {
 
 typedef struct PdfPageChar {
     uint32_t norm_cp;
+    uint32_t orig_cp;
     float x0, y0, x1, y1;
 } PdfPageChar;
 
@@ -47,9 +48,52 @@ void pdf_engine_empty_store(PdfEngineState *eng);
 void pdf_engine_trim_memory(PdfEngineState *eng);
 void pdf_engine_get_mupdf_mem(const PdfEngineState *eng, size_t *live_kb, size_t *peak_kb);
 void pdf_engine_clear_interaction_cache(PdfEngineState *eng);
+void pdf_engine_set_auto_crop(PdfEngineState *eng, bool enabled);
+bool pdf_engine_get_auto_crop(const PdfEngineState *eng);
 
 /* Single-page mode (default): renders only current_page centered in viewport */
 void pdf_engine_paint_single_page(
+    PdfEngineState *eng,
+    HDC hdc_dest,
+    int dest_y_offset,
+    int view_w,
+    int view_h,
+    ViewportLayout *vp,
+    int32_t page_index,
+    double scroll_x_px,
+    double scroll_y_px,
+    double px_per_pt,
+    ReadingTheme theme,
+    const SearchMatch *matches,
+    int32_t match_count,
+    int32_t active_match_index,
+    const PdfTextSelection *selection);
+
+/* Two-page book spread mode */
+void pdf_engine_two_page_spread(int32_t page_index, int32_t page_count, int32_t *out_left, int32_t *out_right);
+void pdf_engine_two_page_layout(
+    const ViewportLayout *vp,
+    int32_t page_index,
+    int view_w,
+    int view_h,
+    double px_per_pt,
+    double margin_px,
+    double gap_px,
+    double scroll_x_px,
+    double scroll_y_px,
+    int32_t *out_left_idx,
+    int32_t *out_right_idx,
+    int *out_lx,
+    int *out_ly,
+    int *out_lw,
+    int *out_lh,
+    int *out_rx,
+    int *out_ry,
+    int *out_rw,
+    int *out_rh,
+    double *out_total_w,
+    double *out_total_h);
+void pdf_engine_paint_two_page(
     PdfEngineState *eng,
     HDC hdc_dest,
     int dest_y_offset,

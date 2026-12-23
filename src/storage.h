@@ -16,8 +16,9 @@ typedef struct OpenTabsSession {
 
 typedef struct AppSettings {
     ReadingTheme theme;
-    ViewMode view_mode; /* Default: VIEW_SINGLE_PAGE (0) */
+    ViewMode view_mode;   /* Default: VIEW_SINGLE_PAGE (0) */
     AppLanguage language; /* Default: LANG_AUTO (0) */
+    bool auto_crop;       /* Default: false */
 } AppSettings;
 
 typedef struct HistoryEntry {

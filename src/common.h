@@ -96,7 +96,8 @@ typedef enum ReadingTheme {
 
 typedef enum ViewMode {
     VIEW_SINGLE_PAGE = 0, /* Default: matches NiroPDF v1.0.3 */
-    VIEW_CONTINUOUS  = 1  /* Optional vertical continuous scroll */
+    VIEW_CONTINUOUS  = 1, /* Optional vertical continuous scroll */
+    VIEW_TWO_PAGE    = 2  /* Optional two-page book spread */
 } ViewMode;
 
 typedef enum ZoomMode {

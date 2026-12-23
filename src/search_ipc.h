@@ -4,6 +4,12 @@
 #include "common.h"
 #include "pdf_engine.h"
 
+typedef struct SearchSnippet {
+    wchar_t text[64];
+    uint8_t match_start;
+    uint8_t match_len;
+} SearchSnippet;
+
 typedef struct SearchClient SearchClient;
 
 SearchClient *search_client_create(HWND notify_hwnd);
@@ -29,6 +35,7 @@ double search_client_total_ms(const SearchClient *sc);
 
 /* Thread-safe snapshot pointer access for UI paint thread (call lock/unlock around reads) */
 const SearchMatch *search_client_lock_matches(SearchClient *sc, int32_t *out_count);
+const SearchSnippet *search_client_get_snippets_locked(const SearchClient *sc);
 void search_client_unlock_matches(SearchClient *sc);
 
 #endif /* NIRO_SEARCH_IPC_H */

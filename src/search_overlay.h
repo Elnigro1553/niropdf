@@ -9,6 +9,7 @@
 #define IDC_SO_MATCH_CASE 1023
 #define IDC_SO_LABEL      1024
 #define IDC_SO_CLOSE      1025
+#define IDC_SO_RESULTS    1026
 
 #define WM_APP_SEARCH_TEXT_CHANGED (WM_APP + 30)
 

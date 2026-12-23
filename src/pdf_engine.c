@@ -41,6 +41,11 @@ struct PdfEngineState {
     CachedChar *cache_chars;
     int32_t cache_char_count;
     fz_link *cache_links;
+
+    /* Non-destructive white-margin auto-crop (2-slot cache for book spreads) */
+    bool auto_crop;
+    int32_t crop_cache_page[2];
+    fz_rect crop_cache_rect[2];
 };
 
 #define UI_LOCK(eng)   do { InterlockedIncrement(&(eng)->ui_priority); EnterCriticalSection(&(eng)->lock); } while (0)
@@ -288,6 +293,66 @@ static uint32_t colorref_to_bgra(COLORREF c) {
 
 /* --- Interaction cache (1 active page max, freed on page change) --- */
 
+static void clear_crop_cache_unlocked(PdfEngineState *eng) {
+    if (!eng) return;
+    eng->crop_cache_page[0] = -1;
+    eng->crop_cache_page[1] = -1;
+    eng->crop_cache_rect[0] = fz_empty_rect;
+    eng->crop_cache_rect[1] = fz_empty_rect;
+}
+
+static fz_rect compute_effective_bounds_unlocked(
+    PdfEngineState *eng,
+    fz_page *page,
+    fz_display_list *dl,
+    int32_t page_index,
+    fz_rect raw_bounds)
+{
+    if (!eng || !eng->auto_crop)
+        return raw_bounds;
+    if (eng->crop_cache_page[0] == page_index)
+        return eng->crop_cache_rect[0];
+    if (eng->crop_cache_page[1] == page_index)
+        return eng->crop_cache_rect[1];
+
+    fz_rect eff = raw_bounds;
+    fz_rect ink = fz_empty_rect;
+    fz_device *bdev = NULL;
+    fz_try(eng->ctx) {
+        bdev = fz_new_bbox_device(eng->ctx, &ink);
+        if (dl) {
+            fz_run_display_list(eng->ctx, dl, bdev, fz_identity, fz_infinite_rect, NULL);
+        } else if (page) {
+            fz_run_page_contents(eng->ctx, page, bdev, fz_identity, NULL);
+            fz_run_page_annots(eng->ctx, page, bdev, fz_identity, NULL);
+        }
+        fz_close_device(eng->ctx, bdev);
+    }
+    fz_always(eng->ctx) {
+        fz_drop_device(eng->ctx, bdev);
+    }
+    fz_catch(eng->ctx) {
+        ink = fz_empty_rect;
+    }
+
+    if (!fz_is_empty_rect(ink) && !fz_is_infinite_rect(ink)) {
+        ink = fz_intersect_rect(ink, raw_bounds);
+        if (!fz_is_empty_rect(ink) && (ink.x1 - ink.x0) >= 16.0f && (ink.y1 - ink.y0) >= 16.0f) {
+            const float pad = 10.0f;
+            eff.x0 = fz_max(raw_bounds.x0, ink.x0 - pad);
+            eff.y0 = fz_max(raw_bounds.y0, ink.y0 - pad);
+            eff.x1 = fz_min(raw_bounds.x1, ink.x1 + pad);
+            eff.y1 = fz_min(raw_bounds.y1, ink.y1 + pad);
+        }
+    }
+
+    eng->crop_cache_page[1] = eng->crop_cache_page[0];
+    eng->crop_cache_rect[1] = eng->crop_cache_rect[0];
+    eng->crop_cache_page[0] = page_index;
+    eng->crop_cache_rect[0] = eff;
+    return eff;
+}
+
 static void clear_interaction_cache_unlocked(PdfEngineState *eng) {
     if (!eng) return;
     if (eng->cache_links && eng->ctx) {
@@ -325,7 +390,8 @@ static void ensure_cache_page(PdfEngineState *eng, int32_t page_index, bool need
     fz_device *dev = NULL;
     fz_try(eng->ctx) {
         page = fz_load_page(eng->ctx, eng->doc, page_index);
-        eng->cache_bounds = fz_bound_page(eng->ctx, page);
+        fz_rect raw_bounds = fz_bound_page(eng->ctx, page);
+        eng->cache_bounds = compute_effective_bounds_unlocked(eng, page, NULL, page_index, raw_bounds);
 
         if (need_links && !eng->cache_has_links) {
             eng->cache_links = fz_load_links(eng->ctx, page);
@@ -336,7 +402,7 @@ static void ensure_cache_page(PdfEngineState *eng, int32_t page_index, bool need
             fz_stext_options opts;
             memset(&opts, 0, sizeof(opts));
             opts.flags = FZ_STEXT_DEHYPHENATE;
-            stext = fz_new_stext_page(eng->ctx, eng->cache_bounds);
+            stext = fz_new_stext_page(eng->ctx, raw_bounds);
             dev = fz_new_stext_device(eng->ctx, stext, &opts);
             fz_run_page_contents(eng->ctx, page, dev, fz_identity, NULL);
             fz_close_device(eng->ctx, dev);
@@ -443,6 +509,7 @@ PdfEngineState *pdf_engine_create(size_t store_limit_bytes) {
     if (!eng) return NULL;
     InitializeCriticalSection(&eng->lock);
     eng->cache_page_index = -1;
+    clear_crop_cache_unlocked(eng);
     eng->store_limit = store_limit_bytes > 0 ? store_limit_bytes : NIRO_MUPDF_STORE_BYTES;
     if (!init_mu_context(eng)) {
         DeleteCriticalSection(&eng->lock);
@@ -463,6 +530,7 @@ void pdf_engine_destroy(PdfEngineState *eng) {
 
 static void close_unlocked(PdfEngineState *eng) {
     clear_interaction_cache_unlocked(eng);
+    clear_crop_cache_unlocked(eng);
     if (eng->doc && eng->ctx) {
         fz_drop_document(eng->ctx, eng->doc);
         eng->doc = NULL;
@@ -518,7 +586,11 @@ bool pdf_engine_open_ex(
         }
         fz_page *p0 = fz_load_page(eng->ctx, doc, 0);
         fz_try(eng->ctx) {
-            fz_rect r = fz_bound_page(eng->ctx, p0);
+            fz_rect raw = fz_bound_page(eng->ctx, p0);
+            fz_document *prev_doc = eng->doc;
+            eng->doc = doc;
+            fz_rect r = compute_effective_bounds_unlocked(eng, p0, NULL, 0, raw);
+            eng->doc = prev_doc;
             if (r.x1 > r.x0) p0w = r.x1 - r.x0;
             if (r.y1 > r.y0) p0h = r.y1 - r.y0;
         }
@@ -597,7 +669,8 @@ static bool get_page_size_unlocked(PdfEngineState *eng, int32_t page_index, floa
     fz_try(eng->ctx) {
         fz_page *page = fz_load_page(eng->ctx, eng->doc, page_index);
         fz_try(eng->ctx) {
-            fz_rect r = fz_bound_page(eng->ctx, page);
+            fz_rect raw = fz_bound_page(eng->ctx, page);
+            fz_rect r = compute_effective_bounds_unlocked(eng, page, NULL, page_index, raw);
             if (out_w) *out_w = r.x1 - r.x0;
             if (out_h) *out_h = r.y1 - r.y0;
             ok = true;
@@ -647,6 +720,21 @@ void pdf_engine_get_mupdf_mem(const PdfEngineState *eng, size_t *live_kb, size_t
     }
     if (live_kb) *live_kb = eng->mu_heap.live_bytes / 1024;
     if (peak_kb) *peak_kb = eng->mu_heap.peak_bytes / 1024;
+}
+
+void pdf_engine_set_auto_crop(PdfEngineState *eng, bool enabled) {
+    if (!eng) return;
+    UI_LOCK(eng);
+    if (eng->auto_crop != enabled) {
+        eng->auto_crop = enabled;
+        clear_crop_cache_unlocked(eng);
+        clear_interaction_cache_unlocked(eng);
+    }
+    UI_UNLOCK(eng);
+}
+
+bool pdf_engine_get_auto_crop(const PdfEngineState *eng) {
+    return eng && eng->auto_crop;
 }
 
 /* Binary search first match index with page_index >= target */
@@ -942,14 +1030,20 @@ void pdf_engine_paint_single_page(
     if (page_index >= vp->page_count) page_index = vp->page_count - 1;
 
     fz_page *page = NULL;
+    fz_rect raw_bounds = {0};
     fz_rect bounds = {0};
     fz_try(eng->ctx) {
         page = fz_load_page(eng->ctx, eng->doc, page_index);
-        bounds = fz_bound_page(eng->ctx, page);
-        viewport_update_page_size(vp, page_index, bounds.x1 - bounds.x0, bounds.y1 - bounds.y0);
+        raw_bounds = fz_bound_page(eng->ctx, page);
     }
     fz_catch(eng->ctx) {
         if (page) { fz_drop_page(eng->ctx, page); page = NULL; }
+    }
+
+    fz_display_list *dl = page ? build_page_display_list(eng->ctx, page, raw_bounds) : NULL;
+    if (page) {
+        bounds = compute_effective_bounds_unlocked(eng, page, dl, page_index, raw_bounds);
+        viewport_update_page_size(vp, page_index, bounds.x1 - bounds.x0, bounds.y1 - bounds.y0);
     }
 
     double margin = 24.0;
@@ -960,12 +1054,11 @@ void pdf_engine_paint_single_page(
     int py1 = py0 + ph;
 
     if (!ensure_band_dib(eng, hdc_dest, view_w, NIRO_BAND_HEIGHT)) {
+        fz_drop_display_list(eng->ctx, dl);
         if (page) fz_drop_page(eng->ctx, page);
         UI_UNLOCK(eng);
         return;
     }
-
-    fz_display_list *dl = page ? build_page_display_list(eng->ctx, page, bounds) : NULL;
 
     for (int by = 0; by < view_h; by += NIRO_BAND_HEIGHT) {
         int bh = view_h - by;
@@ -982,6 +1075,180 @@ void pdf_engine_paint_single_page(
 
     fz_drop_display_list(eng->ctx, dl);
     if (page) fz_drop_page(eng->ctx, page);
+    pdf_purge_all_caches(eng);
+    if ((++eng->paint_counter & 15) == 0) {
+        HeapCompact(GetProcessHeap(), 0);
+    }
+    UI_UNLOCK(eng);
+}
+
+void pdf_engine_two_page_spread(int32_t page_index, int32_t page_count, int32_t *out_left, int32_t *out_right) {
+    if (page_count <= 0) {
+        if (out_left) *out_left = -1;
+        if (out_right) *out_right = -1;
+        return;
+    }
+    if (page_index < 0) page_index = 0;
+    if (page_index >= page_count) page_index = page_count - 1;
+    int32_t left = (page_index / 2) * 2;
+    int32_t right = (left + 1 < page_count) ? (left + 1) : -1;
+    if (out_left) *out_left = left;
+    if (out_right) *out_right = right;
+}
+
+void pdf_engine_two_page_layout(
+    const ViewportLayout *vp,
+    int32_t page_index,
+    int view_w,
+    int view_h,
+    double px_per_pt,
+    double margin_px,
+    double gap_px,
+    double scroll_x_px,
+    double scroll_y_px,
+    int32_t *out_left_idx,
+    int32_t *out_right_idx,
+    int *out_lx,
+    int *out_ly,
+    int *out_lw,
+    int *out_lh,
+    int *out_rx,
+    int *out_ry,
+    int *out_rw,
+    int *out_rh,
+    double *out_total_w,
+    double *out_total_h)
+{
+    int32_t lidx = -1, ridx = -1;
+    pdf_engine_two_page_spread(page_index, vp ? vp->page_count : 0, &lidx, &ridx);
+    float ldw = 612.0f, ldh = 792.0f;
+    float rdw = 0.0f, rdh = 0.0f;
+    if (vp && lidx >= 0) viewport_get_page_display_size(vp, lidx, &ldw, &ldh);
+    if (vp && ridx >= 0) viewport_get_page_display_size(vp, ridx, &rdw, &rdh);
+
+    int lw = (lidx >= 0) ? (int)ceil((double)ldw * px_per_pt) : 0;
+    int lh = (lidx >= 0) ? (int)ceil((double)ldh * px_per_pt) : 0;
+    int rw = (ridx >= 0) ? (int)ceil((double)rdw * px_per_pt) : 0;
+    int rh = (ridx >= 0) ? (int)ceil((double)rdh * px_per_pt) : 0;
+    int gap = (ridx >= 0) ? (int)lround(gap_px) : 0;
+
+    int spread_w = lw + gap + rw;
+    int spread_h = lh > rh ? lh : rh;
+    double total_w = (double)spread_w + margin_px * 2.0;
+    double total_h = (double)spread_h + margin_px * 2.0;
+
+    double start_x = ((double)view_w > total_w ? ((double)view_w - (double)spread_w) * 0.5 : margin_px) - scroll_x_px;
+    double start_y = ((double)view_h > total_h ? ((double)view_h - (double)spread_h) * 0.5 : margin_px) - scroll_y_px;
+
+    int lx = (int)floor(start_x);
+    int ly = (int)floor(start_y + (double)(spread_h - lh) * 0.5);
+    int rx = lx + lw + gap;
+    int ry = (int)floor(start_y + (double)(spread_h - rh) * 0.5);
+
+    if (out_left_idx)  *out_left_idx  = lidx;
+    if (out_right_idx) *out_right_idx = ridx;
+    if (out_lx) *out_lx = lx; if (out_ly) *out_ly = ly; if (out_lw) *out_lw = lw; if (out_lh) *out_lh = lh;
+    if (out_rx) *out_rx = rx; if (out_ry) *out_ry = ry; if (out_rw) *out_rw = rw; if (out_rh) *out_rh = rh;
+    if (out_total_w) *out_total_w = total_w;
+    if (out_total_h) *out_total_h = total_h;
+}
+
+void pdf_engine_paint_two_page(
+    PdfEngineState *eng,
+    HDC hdc_dest,
+    int dest_y_offset,
+    int view_w,
+    int view_h,
+    ViewportLayout *vp,
+    int32_t page_index,
+    double scroll_x_px,
+    double scroll_y_px,
+    double px_per_pt,
+    ReadingTheme theme,
+    const SearchMatch *matches,
+    int32_t match_count,
+    int32_t active_match_index,
+    const PdfTextSelection *selection)
+{
+    if (!eng || !hdc_dest || view_w <= 0 || view_h <= 0)
+        return;
+
+    UI_LOCK(eng);
+    ThemePalette pal = niro_get_palette(theme);
+    uint32_t bg_bgra = colorref_to_bgra(pal.viewport_bg);
+
+    if (!eng->doc || !vp || vp->page_count <= 0) {
+        HBRUSH br = CreateSolidBrush(pal.viewport_bg);
+        RECT rc = { 0, dest_y_offset, view_w, dest_y_offset + view_h };
+        FillRect(hdc_dest, &rc, br);
+        DeleteObject(br);
+        UI_UNLOCK(eng);
+        return;
+    }
+
+    int32_t lidx = -1, ridx = -1;
+    pdf_engine_two_page_spread(page_index, vp->page_count, &lidx, &ridx);
+
+    fz_page *pages[2] = { NULL, NULL };
+    fz_display_list *dls[2] = { NULL, NULL };
+    fz_rect bounds[2] = { {0}, {0} };
+    int32_t pidxs[2] = { lidx, ridx };
+
+    for (int k = 0; k < 2; k++) {
+        if (pidxs[k] < 0) continue;
+        fz_rect raw_b = {0};
+        fz_try(eng->ctx) {
+            pages[k] = fz_load_page(eng->ctx, eng->doc, pidxs[k]);
+            raw_b = fz_bound_page(eng->ctx, pages[k]);
+        }
+        fz_catch(eng->ctx) {
+            if (pages[k]) { fz_drop_page(eng->ctx, pages[k]); pages[k] = NULL; }
+        }
+        if (pages[k]) {
+            dls[k] = build_page_display_list(eng->ctx, pages[k], raw_b);
+            bounds[k] = compute_effective_bounds_unlocked(eng, pages[k], dls[k], pidxs[k], raw_b);
+            viewport_update_page_size(vp, pidxs[k], bounds[k].x1 - bounds[k].x0, bounds[k].y1 - bounds[k].y0);
+        }
+    }
+
+    int lx = 0, ly = 0, lw = 0, lh = 0;
+    int rx = 0, ry = 0, rw = 0, rh = 0;
+    pdf_engine_two_page_layout(
+        vp, page_index, view_w, view_h, px_per_pt, 24.0, 12.0,
+        scroll_x_px, scroll_y_px,
+        &lidx, &ridx, &lx, &ly, &lw, &lh, &rx, &ry, &rw, &rh, NULL, NULL);
+
+    if (!ensure_band_dib(eng, hdc_dest, view_w, NIRO_BAND_HEIGHT)) {
+        for (int k = 0; k < 2; k++) {
+            fz_drop_display_list(eng->ctx, dls[k]);
+            if (pages[k]) fz_drop_page(eng->ctx, pages[k]);
+        }
+        UI_UNLOCK(eng);
+        return;
+    }
+
+    int px0[2] = { lx, rx }, py0[2] = { ly, ry };
+    int px1[2] = { lx + lw, rx + rw }, py1[2] = { ly + lh, ry + rh };
+
+    for (int by = 0; by < view_h; by += NIRO_BAND_HEIGHT) {
+        int bh = view_h - by;
+        if (bh > NIRO_BAND_HEIGHT) bh = NIRO_BAND_HEIGHT;
+        fill_rect_bgra(eng->band_bits, eng->band_w, eng->band_h, 0, 0, view_w, bh, bg_bgra);
+        for (int k = 0; k < 2; k++) {
+            if (pidxs[k] < 0) continue;
+            paint_page_slice_into_band(
+                eng, dls[k], pidxs[k], bounds[k], vp->rotation_steps, px_per_pt,
+                px0[k], py0[k] - by, px1[k], py1[k] - by,
+                view_w, bh, theme, false,
+                matches, match_count, active_match_index, selection);
+        }
+        BitBlt(hdc_dest, 0, dest_y_offset + by, view_w, bh, eng->band_dc, 0, 0, SRCCOPY);
+    }
+
+    for (int k = 0; k < 2; k++) {
+        fz_drop_display_list(eng->ctx, dls[k]);
+        if (pages[k]) fz_drop_page(eng->ctx, pages[k]);
+    }
     pdf_purge_all_caches(eng);
     if ((++eng->paint_counter & 15) == 0) {
         HeapCompact(GetProcessHeap(), 0);
@@ -1115,16 +1382,18 @@ void pdf_engine_paint_viewport(
     for (int32_t k = 0; k < vis_count; k++) {
         int32_t pidx = first_page + k;
         if (!placeholder_only) {
+            fz_rect raw_b = {0};
             fz_try(eng->ctx) {
                 pages[k] = fz_load_page(eng->ctx, eng->doc, pidx);
-                bounds[k] = fz_bound_page(eng->ctx, pages[k]);
-                viewport_update_page_size(vp, pidx, bounds[k].x1 - bounds[k].x0, bounds[k].y1 - bounds[k].y0);
+                raw_b = fz_bound_page(eng->ctx, pages[k]);
             }
             fz_catch(eng->ctx) {
                 if (pages[k]) { fz_drop_page(eng->ctx, pages[k]); pages[k] = NULL; }
             }
             if (pages[k]) {
-                dls[k] = build_page_display_list(eng->ctx, pages[k], bounds[k]);
+                dls[k] = build_page_display_list(eng->ctx, pages[k], raw_b);
+                bounds[k] = compute_effective_bounds_unlocked(eng, pages[k], dls[k], pidx, raw_b);
+                viewport_update_page_size(vp, pidx, bounds[k].x1 - bounds[k].x0, bounds[k].y1 - bounds[k].y0);
             }
         }
         float dw = 612.0f, dh = 792.0f;
@@ -1178,7 +1447,7 @@ void pdf_engine_paint_viewport(
 
 /* --- Low-priority reusable-buffer search extraction (in-process, zero duplicate xref!) --- */
 
-static bool search_buf_push(PdfSearchTextBuf *buf, uint32_t norm_cp, fz_rect r) {
+static bool search_buf_push(PdfSearchTextBuf *buf, uint32_t norm_cp, uint32_t orig_cp, fz_rect r) {
     if (buf->len >= buf->cap) {
         size_t ncap = buf->cap ? buf->cap * 2 : 4096;
         PdfPageChar *nc = (PdfPageChar *)realloc(buf->chars, ncap * sizeof(PdfPageChar));
@@ -1187,6 +1456,7 @@ static bool search_buf_push(PdfSearchTextBuf *buf, uint32_t norm_cp, fz_rect r) 
         buf->cap = ncap;
     }
     buf->chars[buf->len].norm_cp = norm_cp;
+    buf->chars[buf->len].orig_cp = orig_cp;
     buf->chars[buf->len].x0 = r.x0;
     buf->chars[buf->len].y0 = r.y0;
     buf->chars[buf->len].x1 = r.x1;
@@ -1241,16 +1511,16 @@ bool pdf_engine_extract_page_search_text(
                     if (cp == 0 || cp == 0x00AD) continue;
                     if (niro_is_space(cp)) {
                         if (!last_space) {
-                            search_buf_push(buf, ' ', quad_to_rect(ch->quad));
+                            search_buf_push(buf, ' ', ' ', quad_to_rect(ch->quad));
                             last_space = true;
                         }
                         continue;
                     }
                     last_space = false;
-                    search_buf_push(buf, niro_normalize_char(cp, match_case), quad_to_rect(ch->quad));
+                    search_buf_push(buf, niro_normalize_char(cp, match_case), cp, quad_to_rect(ch->quad));
                 }
                 if (!last_space) {
-                    search_buf_push(buf, ' ', zero_r);
+                    search_buf_push(buf, ' ', ' ', zero_r);
                     last_space = true;
                 }
             }
@@ -1452,6 +1722,21 @@ bool pdf_engine_viewport_to_page_pt(
                                       &px0, &py0, &pw, &ph, NULL, NULL);
         if (pt_x < px0 || pt_x >= px0 + pw || pt_y < py0 || pt_y >= py0 + ph)
             return false;
+    } else if (mode == VIEW_TWO_PAGE) {
+        int32_t lidx = -1, ridx = -1;
+        int lx = 0, ly = 0, lw = 0, lh = 0;
+        int rx = 0, ry = 0, rw = 0, rh = 0;
+        pdf_engine_two_page_layout(
+            vp, current_page, view_w, view_h, px_per_pt, 24.0, 12.0,
+            scroll_x_px, scroll_y_px,
+            &lidx, &ridx, &lx, &ly, &lw, &lh, &rx, &ry, &rw, &rh, NULL, NULL);
+        if (lidx >= 0 && pt_x >= lx && pt_x < lx + lw && pt_y >= ly && pt_y < ly + lh) {
+            pidx = lidx; px0 = lx; py0 = ly; pw = lw; ph = lh;
+        } else if (ridx >= 0 && pt_x >= rx && pt_x < rx + rw && pt_y >= ry && pt_y < ry + rh) {
+            pidx = ridx; px0 = rx; py0 = ry; pw = rw; ph = rh;
+        } else {
+            return false;
+        }
     } else {
         double abs_y = scroll_y_px + (double)pt_y;
         pidx = viewport_page_at_y_pts(vp, (float)(abs_y / px_per_pt));

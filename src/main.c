@@ -55,6 +55,8 @@
 #define IDM_AP_MARK         2008
 #define IDM_SESS_NEW        2009
 #define IDM_PRINT           2010
+#define IDM_MODE_TWO_PAGE   2011
+#define IDM_AUTO_CROP       2012
 #define IDM_AP_OPEN_BASE    2100
 #define IDM_AP_DEL_BASE     2200
 #define IDM_SESS_START_BASE 2300
@@ -116,6 +118,7 @@ typedef struct AppState {
     /* Global preferences */
     ReadingTheme theme;
     ViewMode default_view_mode;
+    bool auto_crop;
     double dpi_scale;
 
     /* Active view runtime state */
@@ -307,6 +310,16 @@ static void compute_effective_zoom(AppState *app) {
     float dw = 612.0f, dh = 792.0f;
     if (app->view_mode == VIEW_SINGLE_PAGE) {
         viewport_get_page_display_size(&app->viewport, app->current_page, &dw, &dh);
+    } else if (app->view_mode == VIEW_TWO_PAGE) {
+        int32_t lidx = -1, ridx = -1;
+        pdf_engine_two_page_spread(app->current_page, app->viewport.page_count, &lidx, &ridx);
+        float lw = 0.0f, lh = 0.0f, rw = 0.0f, rh = 0.0f;
+        if (lidx >= 0) viewport_get_page_display_size(&app->viewport, lidx, &lw, &lh);
+        if (ridx >= 0) viewport_get_page_display_size(&app->viewport, ridx, &rw, &rh);
+        dw = lw + (ridx >= 0 ? (rw + 12.0f) : 0.0f);
+        dh = lh > rh ? lh : rh;
+        if (dw < 1.0f) dw = 612.0f;
+        if (dh < 1.0f) dh = 792.0f;
     } else {
         dw = app->viewport.max_w_pts;
         viewport_get_page_display_size(&app->viewport, app->current_page, NULL, &dh);
@@ -351,6 +364,9 @@ static void update_scrollbars(AppState *app) {
     if (app->view_mode == VIEW_SINGLE_PAGE) {
         pdf_engine_single_page_layout(&app->viewport, app->current_page, vw, vh, ppp, 24.0, 0.0, 0.0,
                                       NULL, NULL, NULL, NULL, &total_w, &total_h);
+    } else if (app->view_mode == VIEW_TWO_PAGE) {
+        pdf_engine_two_page_layout(&app->viewport, app->current_page, vw, vh, ppp, 24.0, 12.0, 0.0, 0.0,
+                                   NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, &total_w, &total_h);
     } else {
         total_w = viewport_max_width_px(&app->viewport, ppp);
         total_h = viewport_total_height_px(&app->viewport, ppp);
@@ -418,7 +434,9 @@ static void update_controls_state(AppState *app) {
     SetWindowTextW(app->btn_fit_width, i18n_tr(STR_TB_FIT_WIDTH));
     SetWindowTextW(app->btn_fit_page, i18n_tr(STR_TB_FIT_PAGE));
     SetWindowTextW(app->btn_search, i18n_tr(STR_TB_SEARCH));
-    SetWindowTextW(app->btn_view_mode, app->view_mode == VIEW_SINGLE_PAGE ? i18n_tr(STR_TB_SINGLE) : i18n_tr(STR_TB_CONTINUOUS));
+    SetWindowTextW(app->btn_view_mode,
+        app->view_mode == VIEW_SINGLE_PAGE ? i18n_tr(STR_TB_SINGLE) :
+        (app->view_mode == VIEW_TWO_PAGE ? i18n_tr(STR_TB_TWO_PAGE) : i18n_tr(STR_TB_CONTINUOUS)));
     SetWindowTextW(app->btn_theme, i18n_theme_name(app->theme));
     SetWindowTextW(app->btn_fullscreen, app->is_fullscreen ? i18n_tr(STR_TB_EXIT_FS) : L"F11");
 
@@ -453,11 +471,12 @@ static void rebuild_main_tooltips(AppState *app) {
 static void toggle_language(AppState *app) {
     AppLanguage next = i18n_is_en() ? LANG_ES : LANG_EN;
     i18n_set_language(next);
-    AppSettings s = { app->theme, app->default_view_mode, next };
+    AppSettings s = { app->theme, app->default_view_mode, next, app->auto_crop };
     storage_save_settings(&s);
     update_controls_state(app);
     rebuild_main_tooltips(app);
     search_overlay_refresh_lang(app->search_ov);
+    sidebar_refresh_lang(app->sidebar);
     InvalidateRect(app->hwnd, NULL, FALSE);
 }
 
@@ -495,22 +514,35 @@ static void go_to_page(AppState *app, int32_t page_index, bool scroll_to_bottom,
     }
 
     app->current_page = clamped;
-    /* Fetch actual dimensions of target page BEFORE computing FitWidth/FitPage zoom */
+    /* Fetch actual dimensions of target page(s) BEFORE computing FitWidth/FitPage zoom */
     if (app->view_mode == VIEW_SINGLE_PAGE) {
         float rw = 0.0f, rh = 0.0f;
         if (pdf_engine_get_page_size(app->engine, clamped, &rw, &rh)) {
             viewport_update_page_size(&app->viewport, clamped, rw, rh);
         }
+    } else if (app->view_mode == VIEW_TWO_PAGE) {
+        int32_t lidx = -1, ridx = -1;
+        pdf_engine_two_page_spread(clamped, app->viewport.page_count, &lidx, &ridx);
+        float rw = 0.0f, rh = 0.0f;
+        if (lidx >= 0 && pdf_engine_get_page_size(app->engine, lidx, &rw, &rh))
+            viewport_update_page_size(&app->viewport, lidx, rw, rh);
+        if (ridx >= 0 && pdf_engine_get_page_size(app->engine, ridx, &rw, &rh))
+            viewport_update_page_size(&app->viewport, ridx, rw, rh);
     }
     compute_effective_zoom(app);
 
-    if (app->view_mode == VIEW_SINGLE_PAGE) {
+    if (app->view_mode == VIEW_SINGLE_PAGE || app->view_mode == VIEW_TWO_PAGE) {
         app->scroll_x = 0.0;
         if (scroll_to_bottom) {
             int vw = 0, vh = 0; get_viewport_size(app, &vw, &vh);
             double th = 0.0;
-            pdf_engine_single_page_layout(&app->viewport, clamped, vw, vh, current_px_per_pt(app), 24.0, 0, 0,
-                                          NULL, NULL, NULL, NULL, NULL, &th);
+            if (app->view_mode == VIEW_TWO_PAGE) {
+                pdf_engine_two_page_layout(&app->viewport, clamped, vw, vh, current_px_per_pt(app), 24.0, 12.0, 0, 0,
+                                           NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, &th);
+            } else {
+                pdf_engine_single_page_layout(&app->viewport, clamped, vw, vh, current_px_per_pt(app), 24.0, 0, 0,
+                                              NULL, NULL, NULL, NULL, NULL, &th);
+            }
             app->scroll_y = fmax(0.0, th - (double)vh);
         } else {
             app->scroll_y = 0.0;
@@ -625,6 +657,7 @@ static void toggle_search_bar(AppState *app, bool show) {
         app->active_match = -1;
         app->jumped_to_first_match = false;
         search_overlay_set_status(app->search_ov, L"");
+        sidebar_refresh_results(app->sidebar, -1);
         SetFocus(app->hwnd);
     }
     InvalidateRect(app->btn_search, NULL, FALSE);
@@ -671,6 +704,16 @@ static void jump_to_match(AppState *app, int32_t index) {
         if (app->view_mode == VIEW_CONTINUOUS) {
             double page_y = viewport_get_page_y_px(&app->viewport, m.page_index, ppp);
             app->scroll_y = page_y + (double)m.y0 * ppp - (double)vh * 0.35;
+        } else if (app->view_mode == VIEW_TWO_PAGE) {
+            double th = 0.0;
+            int32_t lidx = -1, ridx = -1;
+            int lx = 0, ly = 0, lw = 0, lh = 0, rx = 0, ry = 0, rw = 0, rh = 0;
+            pdf_engine_two_page_layout(&app->viewport, m.page_index, vw, vh, ppp, 24.0, 12.0, 0, 0,
+                                       &lidx, &ridx, &lx, &ly, &lw, &lh, &rx, &ry, &rw, &rh, NULL, &th);
+            if (th > (double)vh) {
+                int base_y = (m.page_index == ridx) ? ry : ly;
+                app->scroll_y = (double)base_y + (double)m.y0 * ppp - (double)vh * 0.35;
+            }
         } else {
             double th = 0.0;
             pdf_engine_single_page_layout(&app->viewport, m.page_index, vw, vh, ppp, 24.0, 0, 0,
@@ -682,6 +725,7 @@ static void jump_to_match(AppState *app, int32_t index) {
         update_scrollbars(app);
         sync_page_box_and_title(app);
         update_search_label(app);
+        sidebar_refresh_results(app->sidebar, app->active_match);
         invalidate_viewport(app);
         invalidate_statusbar(app);
     } else {
@@ -698,6 +742,7 @@ static void execute_search(AppState *app) {
         search_client_clear(app->search);
         app->active_match = -1;
         search_overlay_set_status(app->search_ov, L"");
+        sidebar_refresh_results(app->sidebar, -1);
         invalidate_viewport(app);
         return;
     }
@@ -705,6 +750,7 @@ static void execute_search(AppState *app) {
     app->jumped_to_first_match = false;
     search_client_start(app->search, app->engine, q, app->current_page, app->search_match_case);
     update_search_label(app);
+    sidebar_refresh_results(app->sidebar, 0);
 }
 
 static void free_viewport_backbuffer(AppState *app) {
@@ -924,15 +970,24 @@ static void prompt_open_pdf(AppState *app) {
 static void set_view_mode(AppState *app, ViewMode mode) {
     app->view_mode = mode;
     app->default_view_mode = mode;
-    AppSettings s = { app->theme, app->default_view_mode, i18n_get_setting() };
+    AppSettings s = { app->theme, app->default_view_mode, i18n_get_setting(), app->auto_crop };
     storage_save_settings(&s);
 
     DocumentTab *tab = tabs_active(&app->tabs);
     if (tab) tab->view_mode = mode;
 
     if (has_doc(app)) {
+        if (mode == VIEW_TWO_PAGE) {
+            int32_t lidx = -1, ridx = -1;
+            pdf_engine_two_page_spread(app->current_page, app->viewport.page_count, &lidx, &ridx);
+            float rw = 0.0f, rh = 0.0f;
+            if (lidx >= 0 && pdf_engine_get_page_size(app->engine, lidx, &rw, &rh))
+                viewport_update_page_size(&app->viewport, lidx, rw, rh);
+            if (ridx >= 0 && pdf_engine_get_page_size(app->engine, ridx, &rw, &rh))
+                viewport_update_page_size(&app->viewport, ridx, rw, rh);
+        }
         compute_effective_zoom(app);
-        if (mode == VIEW_SINGLE_PAGE) {
+        if (mode == VIEW_SINGLE_PAGE || mode == VIEW_TWO_PAGE) {
             app->scroll_x = 0.0;
             app->scroll_y = 0.0;
         } else {
@@ -946,9 +1001,43 @@ static void set_view_mode(AppState *app, ViewMode mode) {
     update_controls_state(app);
 }
 
+static void toggle_auto_crop(AppState *app) {
+    app->auto_crop = !app->auto_crop;
+    AppSettings s = { app->theme, app->default_view_mode, i18n_get_setting(), app->auto_crop };
+    storage_save_settings(&s);
+    pdf_engine_set_auto_crop(app->engine, app->auto_crop);
+    if (has_doc(app)) {
+        float p0w = 612.0f, p0h = 792.0f;
+        pdf_engine_get_page_size(app->engine, 0, &p0w, &p0h);
+        int32_t pc = app->viewport.page_count;
+        viewport_free(&app->viewport);
+        viewport_init(&app->viewport, pc, p0w, p0h);
+        viewport_set_rotation(&app->viewport, app->rotation_steps);
+        if (app->view_mode == VIEW_TWO_PAGE) {
+            int32_t lidx = -1, ridx = -1;
+            pdf_engine_two_page_spread(app->current_page, pc, &lidx, &ridx);
+            float rw = 0.0f, rh = 0.0f;
+            if (lidx >= 0 && pdf_engine_get_page_size(app->engine, lidx, &rw, &rh))
+                viewport_update_page_size(&app->viewport, lidx, rw, rh);
+            if (ridx >= 0 && pdf_engine_get_page_size(app->engine, ridx, &rw, &rh))
+                viewport_update_page_size(&app->viewport, ridx, rw, rh);
+        } else {
+            float rw = 0.0f, rh = 0.0f;
+            if (pdf_engine_get_page_size(app->engine, app->current_page, &rw, &rh))
+                viewport_update_page_size(&app->viewport, app->current_page, rw, rh);
+        }
+        compute_effective_zoom(app);
+        update_scrollbars(app);
+        sync_page_box_and_title(app);
+        sidebar_invalidate_thumbs(app->sidebar);
+        invalidate_viewport(app);
+        invalidate_statusbar(app);
+    }
+}
+
 static void cycle_theme(AppState *app) {
     app->theme = (ReadingTheme)(((int)app->theme + 1) % 3);
-    AppSettings s = { app->theme, app->default_view_mode, i18n_get_setting() };
+    AppSettings s = { app->theme, app->default_view_mode, i18n_get_setting(), app->auto_crop };
     storage_save_settings(&s);
 
     if (app->edit_bg_brush) DeleteObject(app->edit_bg_brush);
@@ -1494,25 +1583,27 @@ static void paint_statusbar(AppState *app, HDC hdc) {
         int mm_h = (int)lround((double)dh * 25.4 / 72.0);
         double pct = app->viewport.page_count > 0 ? ((double)(app->current_page + 1) * 100.0) / (double)app->viewport.page_count : 0.0;
         int rot = ((app->rotation_steps % 4) + 4) % 4 * 90;
+        const wchar_t *mode_lbl = (app->view_mode == VIEW_SINGLE_PAGE) ? i18n_tr(STR_TB_SINGLE) :
+            (app->view_mode == VIEW_TWO_PAGE ? i18n_tr(STR_TB_TWO_PAGE) : i18n_tr(STR_TB_CONTINUOUS));
+        wchar_t crop_tag[32] = {0};
+        if (app->auto_crop) swprintf(crop_tag, 32, L"  |  %s", i18n_tr(STR_STATUS_CROP_TAG));
+        wchar_t search_tag[32] = {0};
+        if (search_client_is_running(app->search)) swprintf(search_tag, 32, L"  |  %s", i18n_tr(STR_STATUS_SEARCHING));
         if (rot != 0) {
             swprintf(status, 320,
-                L"%d × %d mm  |  %.1f%%  |  %.0f%%  |  %d°  |  %s  |  RAM: %.1f MB (Priv %.1f MB)%s",
-                mm_w, mm_h, pct, app->zoom * 100.0, rot,
-                app->view_mode == VIEW_SINGLE_PAGE ? L"Individual" : L"Continuo",
-                (double)ws_kb / 1024.0, (double)priv_kb / 1024.0,
-                search_client_is_running(app->search) ? L"  |  Buscando..." : L"");
+                L"%d × %d mm  |  %.1f%%  |  %.0f%%  |  %d°  |  %s%s  |  RAM: %.1f MB (Priv %.1f MB)%s",
+                mm_w, mm_h, pct, app->zoom * 100.0, rot, mode_lbl, crop_tag,
+                (double)ws_kb / 1024.0, (double)priv_kb / 1024.0, search_tag);
         } else {
             swprintf(status, 320,
-                L"%d × %d mm  |  %.1f%%  |  %.0f%%  |  %s  |  RAM: %.1f MB (Priv %.1f MB)%s",
-                mm_w, mm_h, pct, app->zoom * 100.0,
-                app->view_mode == VIEW_SINGLE_PAGE ? L"Individual" : L"Continuo",
-                (double)ws_kb / 1024.0, (double)priv_kb / 1024.0,
-                search_client_is_running(app->search) ? L"  |  Buscando..." : L"");
+                L"%d × %d mm  |  %.1f%%  |  %.0f%%  |  %s%s  |  RAM: %.1f MB (Priv %.1f MB)%s",
+                mm_w, mm_h, pct, app->zoom * 100.0, mode_lbl, crop_tag,
+                (double)ws_kb / 1024.0, (double)priv_kb / 1024.0, search_tag);
         }
     } else {
         swprintf(status, 320,
-            L"Listo — Pulsa Ctrl+O o arrastra un PDF  |  RAM: %.1f MB (Priv %.1f MB)",
-            (double)ws_kb / 1024.0, (double)priv_kb / 1024.0);
+            L"%s  |  RAM: %.1f MB (Priv %.1f MB)",
+            i18n_tr(STR_STATUS_READY), (double)ws_kb / 1024.0, (double)priv_kb / 1024.0);
     }
 
     SetBkMode(hdc, TRANSPARENT);
@@ -1580,7 +1671,7 @@ static void draw_owner_button(AppState *app, const DRAWITEMSTRUCT *dis) {
         (id == IDC_BTN_SIDEBAR && has_doc(app) && sidebar_is_visible(app->sidebar)) ||
         (id == IDC_BTN_FIT_WIDTH && has_doc(app) && app->zoom_mode == ZOOM_FIT_WIDTH) ||
         (id == IDC_BTN_FIT_PAGE && has_doc(app) && app->zoom_mode == ZOOM_FIT_PAGE) ||
-        (id == IDC_BTN_VIEW_MODE && has_doc(app) && app->view_mode == VIEW_CONTINUOUS) ||
+        (id == IDC_BTN_VIEW_MODE && has_doc(app) && app->view_mode != VIEW_SINGLE_PAGE) ||
         (id == IDC_BTN_SEARCH && app->search_bar_visible);
 
     wchar_t text[64] = {0};
@@ -1626,7 +1717,10 @@ static void show_page_context_menu(AppState *app, int screen_x, int screen_y) {
     }
     AppendMenuW(menu, MF_SEPARATOR, 0, NULL);
     AppendMenuW(menu, MF_STRING | (app->view_mode == VIEW_SINGLE_PAGE ? MF_CHECKED : 0), IDM_MODE_SINGLE, i18n_tr(STR_CTX_MODE_SINGLE));
+    AppendMenuW(menu, MF_STRING | (app->view_mode == VIEW_TWO_PAGE ? MF_CHECKED : 0), IDM_MODE_TWO_PAGE, i18n_tr(STR_CTX_MODE_TWO_PAGE));
     AppendMenuW(menu, MF_STRING | (app->view_mode == VIEW_CONTINUOUS ? MF_CHECKED : 0), IDM_MODE_CONT, i18n_tr(STR_CTX_MODE_CONT));
+    AppendMenuW(menu, MF_SEPARATOR, 0, NULL);
+    AppendMenuW(menu, MF_STRING | (app->auto_crop ? MF_CHECKED : 0), IDM_AUTO_CROP, i18n_tr(STR_CTX_AUTO_CROP));
     AppendMenuW(menu, MF_SEPARATOR, 0, NULL);
     AppendMenuW(menu, MF_STRING | (app->zoom_mode == ZOOM_FIT_WIDTH ? MF_CHECKED : 0), IDM_FIT_WIDTH, i18n_tr(STR_CTX_FIT_WIDTH));
     AppendMenuW(menu, MF_STRING | (app->zoom_mode == ZOOM_FIT_PAGE ? MF_CHECKED : 0), IDM_FIT_PAGE, i18n_tr(STR_CTX_FIT_PAGE));
@@ -1659,6 +1753,7 @@ static LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM l
             i18n_set_language(settings.language);
             app->theme = settings.theme;
             app->default_view_mode = settings.view_mode; /* Defaults to VIEW_SINGLE_PAGE */
+            app->auto_crop = settings.auto_crop;
             app->view_mode = app->default_view_mode;
             app->zoom = 1.0;
             app->zoom_mode = ZOOM_FIT_WIDTH;
@@ -1700,9 +1795,11 @@ static LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM l
             rebuild_main_tooltips(app);
 
             app->engine = pdf_engine_create(NIRO_MUPDF_STORE_BYTES);
+            pdf_engine_set_auto_crop(app->engine, app->auto_crop);
             app->search = search_client_create(hwnd);
             tabs_init(&app->tabs);
             app->sidebar = sidebar_create(hwnd, app->ui_font);
+            sidebar_set_search_client(app->sidebar, app->search);
             sidebar_apply_theme(app->sidebar, app->theme);
             apply_dwm_titlebar_theme(hwnd, app->theme);
 
@@ -1827,6 +1924,12 @@ static LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM l
 
                 if (app->view_mode == VIEW_SINGLE_PAGE) {
                     pdf_engine_paint_single_page(
+                        app->engine, target_dc, target_y, vw, vh, &app->viewport,
+                        app->current_page, app->scroll_x, app->scroll_y,
+                        current_px_per_pt(app), app->theme,
+                        matches, m_count, app->active_match, &app->sel);
+                } else if (app->view_mode == VIEW_TWO_PAGE) {
+                    pdf_engine_paint_two_page(
                         app->engine, target_dc, target_y, vw, vh, &app->viewport,
                         app->current_page, app->scroll_x, app->scroll_y,
                         current_px_per_pt(app), app->theme,
@@ -2174,11 +2277,14 @@ static LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM l
             }
             int vw = 0, vh = 0; get_viewport_size(app, &vw, &vh);
             double ppp = current_px_per_pt(app);
-            double total_h = (app->view_mode == VIEW_SINGLE_PAGE)
-                ? 0.0 : viewport_total_height_px(&app->viewport, ppp);
+            double total_h = (app->view_mode == VIEW_CONTINUOUS)
+                ? viewport_total_height_px(&app->viewport, ppp) : 0.0;
             if (app->view_mode == VIEW_SINGLE_PAGE) {
                 pdf_engine_single_page_layout(&app->viewport, app->current_page, vw, vh, ppp, 24.0, 0, 0,
                                               NULL, NULL, NULL, NULL, NULL, &total_h);
+            } else if (app->view_mode == VIEW_TWO_PAGE) {
+                pdf_engine_two_page_layout(&app->viewport, app->current_page, vw, vh, ppp, 24.0, 12.0, 0, 0,
+                                           NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, &total_h);
             }
             const double MAX_SI = 100000000.0;
 
@@ -2253,20 +2359,26 @@ static LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM l
                 return 0;
             }
 
-            if (app->view_mode == VIEW_SINGLE_PAGE) {
+            if (app->view_mode == VIEW_SINGLE_PAGE || app->view_mode == VIEW_TWO_PAGE) {
                 int vw = 0, vh = 0; get_viewport_size(app, &vw, &vh);
                 double th = 0.0;
-                pdf_engine_single_page_layout(&app->viewport, app->current_page, vw, vh, current_px_per_pt(app), 24.0, 0, 0,
-                                              NULL, NULL, NULL, NULL, NULL, &th);
+                int step = (app->view_mode == VIEW_TWO_PAGE) ? 2 : 1;
+                if (app->view_mode == VIEW_TWO_PAGE) {
+                    pdf_engine_two_page_layout(&app->viewport, app->current_page, vw, vh, current_px_per_pt(app), 24.0, 12.0, 0, 0,
+                                               NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, &th);
+                } else {
+                    pdf_engine_single_page_layout(&app->viewport, app->current_page, vw, vh, current_px_per_pt(app), 24.0, 0, 0,
+                                                  NULL, NULL, NULL, NULL, NULL, &th);
+                }
                 double max_y = fmax(0.0, th - (double)vh);
                 if (delta < 0 && app->scroll_y >= max_y - 1.0) {
-                    if (app->current_page < app->viewport.page_count - 1)
-                        go_to_page(app, app->current_page + 1, false, false);
+                    if (app->current_page + step < app->viewport.page_count || (step == 2 && app->current_page < app->viewport.page_count - 1))
+                        go_to_page(app, app->current_page + step, false, false);
                     return 0;
                 }
                 if (delta > 0 && app->scroll_y <= 1.0) {
                     if (app->current_page > 0)
-                        go_to_page(app, app->current_page - 1, true, false);
+                        go_to_page(app, app->current_page - step, true, false);
                     return 0;
                 }
             }
@@ -2336,8 +2448,8 @@ static LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM l
                     }
                     break;
                 case IDC_BTN_OPEN:       prompt_open_pdf(app); break;
-                case IDC_BTN_PREV_PAGE:  go_to_page(app, app->current_page - 1, false, false); break;
-                case IDC_BTN_NEXT_PAGE:  go_to_page(app, app->current_page + 1, false, false); break;
+                case IDC_BTN_PREV_PAGE:  go_to_page(app, app->current_page - (app->view_mode == VIEW_TWO_PAGE ? 2 : 1), false, false); break;
+                case IDC_BTN_NEXT_PAGE:  go_to_page(app, app->current_page + (app->view_mode == VIEW_TWO_PAGE ? 2 : 1), false, false); break;
                 case IDC_BTN_ZOOM_OUT:   set_manual_zoom(app, app->zoom / 1.15); break;
                 case IDC_BTN_ZOOM_RESET: set_manual_zoom(app, 1.0); break;
                 case IDC_BTN_ZOOM_IN:    set_manual_zoom(app, app->zoom * 1.15); break;
@@ -2349,13 +2461,30 @@ static LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM l
                 case IDM_ROT_LEFT:       rotate_by(app, -1); break;
                 case IDC_BTN_ROT_RIGHT:
                 case IDM_ROT_RIGHT:      rotate_by(app, 1); break;
-                case IDC_BTN_VIEW_MODE:  set_view_mode(app, app->view_mode == VIEW_SINGLE_PAGE ? VIEW_CONTINUOUS : VIEW_SINGLE_PAGE); break;
+                case IDC_BTN_VIEW_MODE: {
+                    ViewMode next = (app->view_mode == VIEW_SINGLE_PAGE) ? VIEW_TWO_PAGE :
+                        (app->view_mode == VIEW_TWO_PAGE ? VIEW_CONTINUOUS : VIEW_SINGLE_PAGE);
+                    set_view_mode(app, next);
+                    break;
+                }
                 case IDM_MODE_SINGLE:    set_view_mode(app, VIEW_SINGLE_PAGE); break;
+                case IDM_MODE_TWO_PAGE:  set_view_mode(app, VIEW_TWO_PAGE); break;
                 case IDM_MODE_CONT:      set_view_mode(app, VIEW_CONTINUOUS); break;
+                case IDM_AUTO_CROP:      toggle_auto_crop(app); break;
                 case IDC_BTN_SEARCH:     toggle_search_bar(app, !app->search_bar_visible); break;
                 case IDC_SO_CLOSE:       toggle_search_bar(app, false); break;
                 case IDC_SO_PREV:        jump_to_match(app, app->active_match - 1); break;
                 case IDC_SO_NEXT:        jump_to_match(app, app->active_match + 1); break;
+                case IDC_SO_RESULTS:
+                    if (has_doc(app)) {
+                        sidebar_open_results_tab(app->sidebar, app->engine, app->viewport.page_count, app->current_page);
+                        layout_controls(app);
+                        compute_effective_zoom(app);
+                        update_scrollbars(app);
+                        update_controls_state(app);
+                        InvalidateRect(hwnd, NULL, FALSE);
+                    }
+                    break;
                 case IDC_SO_MATCH_CASE:
                     app->search_match_case = !app->search_match_case;
                     search_overlay_set_match_case(app->search_ov, app->search_match_case);
@@ -2398,8 +2527,13 @@ static LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM l
             go_to_page(app, (int32_t)wParam, false, true);
             return 0;
 
+        case WM_APP_SIDEBAR_MATCH:
+            jump_to_match(app, (int32_t)wParam);
+            return 0;
+
         case WM_APP_SEARCH_PROGRESS:
             update_search_label(app);
+            sidebar_refresh_results(app->sidebar, app->active_match);
             if (!app->jumped_to_first_match && search_client_match_count(app->search) > 0) {
                 app->jumped_to_first_match = true;
                 jump_to_match(app, 0);
@@ -2408,6 +2542,7 @@ static LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM l
 
         case WM_APP_SEARCH_DONE:
             update_search_label(app);
+            sidebar_refresh_results(app->sidebar, app->active_match);
             if (!app->jumped_to_first_match && search_client_match_count(app->search) > 0) {
                 app->jumped_to_first_match = true;
                 jump_to_match(app, 0);
@@ -2427,6 +2562,7 @@ static LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM l
                 app->active_match = -1;
                 app->jumped_to_first_match = false;
                 search_overlay_set_status(app->search_ov, L"");
+                sidebar_refresh_results(app->sidebar, -1);
                 invalidate_viewport(app);
                 invalidate_statusbar(app);
             } else {
@@ -2654,6 +2790,10 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPWSTR lpCmdLi
                 mark_current_page_as_appendix(&app);
                 continue;
             }
+            if (ctrl && shift && msg.wParam == 'C' && has_doc(&app)) {
+                toggle_auto_crop(&app);
+                continue;
+            }
             if (ctrl && shift && msg.wParam == 'L') {
                 toggle_language(&app);
                 continue;
@@ -2673,7 +2813,8 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPWSTR lpCmdLi
                 if ((msg.wParam == '2' || msg.wParam == VK_NUMPAD2) && has_doc(&app)) { set_zoom_mode(&app, ZOOM_FIT_WIDTH); continue; }
                 if ((msg.wParam == VK_OEM_PLUS || msg.wParam == VK_ADD) && has_doc(&app)) { set_manual_zoom(&app, app.zoom * 1.15); continue; }
                 if ((msg.wParam == VK_OEM_MINUS || msg.wParam == VK_SUBTRACT) && has_doc(&app)) { set_manual_zoom(&app, app.zoom / 1.15); continue; }
-                if (msg.wParam == 'C' && has_doc(&app) && app.sel.char_count > 0 && focus != app.edit_page && focus != search_overlay_get_edit(app.search_ov)) {
+                if (msg.wParam == 'C' && has_doc(&app) && app.sel.char_count > 0 &&
+                    focus != app.edit_page && focus != search_overlay_get_edit(app.search_ov) && focus != sidebar_get_filter_edit(app.sidebar)) {
                     copy_selected_text(&app);
                     continue;
                 }
@@ -2713,14 +2854,15 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPWSTR lpCmdLi
                 continue;
             }
 
-            if (has_doc(&app) && focus != app.edit_page && focus != search_overlay_get_edit(app.search_ov)) {
-                if (app.view_mode == VIEW_SINGLE_PAGE) {
+            if (has_doc(&app) && focus != app.edit_page && focus != search_overlay_get_edit(app.search_ov) && focus != sidebar_get_filter_edit(app.sidebar)) {
+                if (app.view_mode == VIEW_SINGLE_PAGE || app.view_mode == VIEW_TWO_PAGE) {
+                    int step = (app.view_mode == VIEW_TWO_PAGE) ? 2 : 1;
                     if (msg.wParam == VK_NEXT || msg.wParam == VK_RIGHT || (msg.wParam == VK_SPACE && !shift)) {
-                        go_to_page(&app, app.current_page + 1, false, false);
+                        go_to_page(&app, app.current_page + step, false, false);
                         continue;
                     }
                     if (msg.wParam == VK_PRIOR || msg.wParam == VK_LEFT || (msg.wParam == VK_SPACE && shift)) {
-                        go_to_page(&app, app.current_page - 1, false, false);
+                        go_to_page(&app, app.current_page - step, false, false);
                         continue;
                     }
                     if (msg.wParam == VK_HOME) { go_to_page(&app, 0, false, true); continue; }

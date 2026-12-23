@@ -123,6 +123,7 @@ void storage_load_settings(AppSettings *out) {
     out->theme = THEME_LIGHT;
     out->view_mode = VIEW_SINGLE_PAGE;
     out->language = LANG_AUTO;
+    out->auto_crop = false;
 
     wchar_t dir[MAX_PATH], path[MAX_PATH];
     if (!get_store_dir(dir, MAX_PATH)) return;
@@ -139,7 +140,8 @@ void storage_load_settings(AppSettings *out) {
         else out->theme = THEME_LIGHT;
     }
     if (json_find_key_in_object(json, json + len, "ViewMode", &v)) {
-        if (*v == '1' || strncmp(v, "\"Continuous\"", 12) == 0) out->view_mode = VIEW_CONTINUOUS;
+        if (*v == '2' || strncmp(v, "\"TwoPage\"", 9) == 0 || strncmp(v, "\"Book\"", 6) == 0) out->view_mode = VIEW_TWO_PAGE;
+        else if (*v == '1' || strncmp(v, "\"Continuous\"", 12) == 0) out->view_mode = VIEW_CONTINUOUS;
         else out->view_mode = VIEW_SINGLE_PAGE;
     }
     if (json_find_key_in_object(json, json + len, "Language", &v)) {
@@ -147,6 +149,9 @@ void storage_load_settings(AppSettings *out) {
         if (lv == LANG_ES || strncmp(v, "\"es\"", 4) == 0) out->language = LANG_ES;
         else if (lv == LANG_EN || strncmp(v, "\"en\"", 4) == 0) out->language = LANG_EN;
         else out->language = LANG_AUTO;
+    }
+    if (json_find_key_in_object(json, json + len, "AutoCrop", &v)) {
+        out->auto_crop = (*v == '1' || strncmp(v, "true", 4) == 0);
     }
     free(json);
 }
@@ -159,8 +164,9 @@ void storage_save_settings(const AppSettings *settings) {
 
     char buf[256];
     int n = snprintf(buf, sizeof(buf),
-        "{\r\n  \"Theme\": %d,\r\n  \"ViewMode\": %d,\r\n  \"Language\": %d\r\n}\r\n",
-        (int)settings->theme, (int)settings->view_mode, (int)settings->language);
+        "{\r\n  \"Theme\": %d,\r\n  \"ViewMode\": %d,\r\n  \"Language\": %d,\r\n  \"AutoCrop\": %s\r\n}\r\n",
+        (int)settings->theme, (int)settings->view_mode, (int)settings->language,
+        settings->auto_crop ? "true" : "false");
     if (n > 0) write_file_utf8(path, buf, (size_t)n);
 }
 

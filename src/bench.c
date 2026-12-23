@@ -155,6 +155,15 @@ int run_selftest(void) {
     ST_CHECK(wcsncmp(rel_es, L"Hoy,", 4) == 0 && wcsncmp(rel_en, L"Today,", 6) == 0,
              "storage relative timestamp localization ES/EN");
 
+    /* Settings round-trip with VIEW_TWO_PAGE & auto_crop */
+    AppSettings st_in = { THEME_SEPIA, VIEW_TWO_PAGE, LANG_EN, true };
+    storage_save_settings(&st_in);
+    AppSettings st_out;
+    storage_load_settings(&st_out);
+    ST_CHECK(st_out.theme == THEME_SEPIA && st_out.view_mode == VIEW_TWO_PAGE &&
+             st_out.language == LANG_EN && st_out.auto_crop == true,
+             "storage settings.json round-trip (Book view + auto_crop)");
+
     /* Open tabs round-trip */
     OpenTabsSession ots_in; memset(&ots_in, 0, sizeof(ots_in));
     ots_in.count = 2; ots_in.active_index = 1;
@@ -250,16 +259,47 @@ int run_selftest(void) {
         HBITMAP tb = pdf_engine_render_thumbnail(eng, 0, 120, 160, THEME_DARK, &tw, &th);
         ST_CHECK(tb != NULL && tw > 0 && th > 0, "render single/continuous/rotated/themed + thumbnail");
         if (tb) DeleteObject(tb);
+        /* Two-page book spread layout & render */
+        viewport_set_rotation(&dvp, 0);
+        int32_t li = -1, ri = -1;
+        int lx = 0, ly = 0, lw = 0, lh = 0, rx = 0, ry = 0, rw = 0, rh = 0;
+        pdf_engine_two_page_layout(&dvp, 0, 1024, 768, 0.5, 24.0, 12.0, 0.0, 0.0,
+                                   &li, &ri, &lx, &ly, &lw, &lh, &rx, &ry, &rw, &rh, NULL, NULL);
+        pdf_engine_paint_two_page(eng, mdc, 0, 512, 512, &dvp, 0, 0, 0, 0.4, THEME_LIGHT, NULL, 0, -1, NULL);
+        ST_CHECK(li == 0 && ri == 1 && lw > 0 && rw > 0 && rx >= lx + lw,
+                 "two-page book spread layout & render");
+
+        /* Auto-crop white margins */
+        float raw_w = 0.0f, raw_h = 0.0f, crop_w = 0.0f, crop_h = 0.0f;
+        pdf_engine_get_page_size(eng, 0, &raw_w, &raw_h);
+        pdf_engine_set_auto_crop(eng, true);
+        pdf_engine_get_page_size(eng, 0, &crop_w, &crop_h);
+        pdf_engine_paint_single_page(eng, mdc, 0, 512, 512, &dvp, 0, 0, 0, 0.8, THEME_LIGHT, NULL, 0, -1, NULL);
+        pdf_engine_set_auto_crop(eng, false);
+        ST_CHECK(pdf_engine_get_auto_crop(eng) == false && crop_w > 16.0f && crop_h > 16.0f &&
+                 (crop_w < raw_w || crop_h < raw_h),
+                 "auto-crop white margins shrinks effective page bounds");
+
         DeleteObject(mbmp);
         DeleteDC(mdc);
         ReleaseDC(NULL, sdc);
         viewport_free(&dvp);
 
-        /* Accent-insensitive search respecting ñ */
+        /* Accent-insensitive search respecting ñ + context snippets */
         SearchClient *sc = search_client_create(NULL);
         search_client_start(sc, eng, L"jesus", 0, false);
         search_client_wait(sc);
         int32_t m_jesus = search_client_match_count(sc);
+        bool snip_ok = false;
+        int32_t smc = 0;
+        const SearchMatch *sm = search_client_lock_matches(sc, &smc);
+        const SearchSnippet *sn = search_client_get_snippets_locked(sc);
+        if (sm && sn && smc >= 1) {
+            size_t slen = wcslen(sn[0].text);
+            snip_ok = (slen >= 5 && sn[0].match_len >= 5 &&
+                       (size_t)sn[0].match_start + (size_t)sn[0].match_len <= slen);
+        }
+        search_client_unlock_matches(sc);
 
         search_client_start(sc, eng, L"niño", 0, false);
         search_client_wait(sc);
@@ -272,6 +312,7 @@ int run_selftest(void) {
 
         ST_CHECK(m_jesus == 2 && m_nino_tilde == 1 && m_nino_plain == 1,
                  "accent-insensitive search (jesus=2) respecting ñ (niño=1, nino=1)");
+        ST_CHECK(snip_ok, "search context snippets non-empty with valid highlight bounds");
 
         /* Char hit-test & text copy */
         int32_t cidx = pdf_engine_hit_test_char(eng, 0, 55.0f, 98.0f, 30.0f);
