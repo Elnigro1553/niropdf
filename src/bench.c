@@ -341,6 +341,33 @@ int run_selftest(void) {
 
     pdf_engine_destroy(eng);
 
+    /* External URI allowlist & release URL safety checks */
+    ST_CHECK(niro_is_safe_external_uri(L"https://example.com/doc") &&
+             niro_is_safe_external_uri(L"HTTP://example.com") &&
+             niro_is_safe_external_uri(L"mailto:user@example.com") &&
+             !niro_is_safe_external_uri(L"file:///C:/Windows/System32/calc.exe") &&
+             !niro_is_safe_external_uri(L"\\\\attacker\\share\\payload.exe") &&
+             !niro_is_safe_external_uri(L"ms-msdt:/id") &&
+             !niro_is_safe_external_uri(L"javascript:alert(1)") &&
+             !niro_is_safe_external_uri(L"https://example.com/\r\nbad"),
+             "external URI allowlist blocks unsafe schemes & control chars");
+
+    ST_CHECK(niro_is_safe_release_url(L"https://github.com/nonnezzz/niropdf/releases/tag/v2.1.0") &&
+             !niro_is_safe_release_url(L"https://evil.example.com/releases") &&
+             !niro_is_safe_release_url(L"file:///C:/evil.exe"),
+             "release URL validation restricts to fork releases");
+
+    /* Quote/brace-aware JSON storage round-trip with {} and [] inside paths & names */
+    HistoryEntry h_br; memset(&h_br, 0, sizeof(h_br));
+    wcscpy_s(h_br.file_path, MAX_PATH * 2, L"C:\\Libros\\Tesis{2026}[Final]\\\"Zoom\":99.pdf");
+    h_br.last_page_index = 7; h_br.page_count = 50; h_br.zoom_mode = ZOOM_MANUAL; h_br.zoom = 1.75;
+    storage_upsert_history(&h_br);
+    HistoryEntry h_br_out;
+    bool h_br_ok = storage_get_history_entry(h_br.file_path, &h_br_out);
+    ST_CHECK(h_br_ok && h_br_out.last_page_index == 7 && h_br_out.page_count == 50 &&
+             h_br_out.zoom_mode == ZOOM_MANUAL && h_br_out.zoom > 1.70 && h_br_out.zoom < 1.80,
+             "JSON parser handles braces {}, brackets [] and key names inside strings");
+
     /* Restore LOCALAPPDATA and remove temp dir */
     SetEnvironmentVariableW(L"LOCALAPPDATA", old_local[0] ? old_local : NULL);
     delete_dir_contents(test_dir);

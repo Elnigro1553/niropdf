@@ -2219,7 +2219,15 @@ static LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM l
                     } else if (lnk.uri[0]) {
                         wchar_t *uw = niro_utf8_to_wide(lnk.uri);
                         if (uw) {
-                            ShellExecuteW(hwnd, L"open", uw, NULL, NULL, SW_SHOWNORMAL);
+                            if (!niro_is_safe_external_uri(uw)) {
+                                set_status_text(app, i18n_tr(STR_MSG_LINK_BLOCKED));
+                            } else {
+                                wchar_t qbuf[640];
+                                swprintf(qbuf, 640, i18n_tr(STR_MSG_OPEN_LINK_CONFIRM_FMT), uw);
+                                if (MessageBoxW(hwnd, qbuf, NIRO_APP_NAME, MB_YESNO | MB_ICONQUESTION) == IDYES) {
+                                    ShellExecuteW(hwnd, L"open", uw, NULL, NULL, SW_SHOWNORMAL);
+                                }
+                            }
                             free(uw);
                         }
                     }
@@ -2576,7 +2584,10 @@ static LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM l
                     wchar_t msgbuf[512];
                     swprintf(msgbuf, 512, i18n_tr(STR_MSG_UPDATE_AVAIL_FMT), res->latest_tag, NIRO_VERSION_STR);
                     if (MessageBoxW(hwnd, msgbuf, NIRO_APP_NAME, MB_YESNO | MB_ICONINFORMATION) == IDYES) {
-                        ShellExecuteW(hwnd, L"open", res->release_url, NULL, NULL, SW_SHOWNORMAL);
+                        const wchar_t *safe_url = niro_is_safe_release_url(res->release_url)
+                            ? res->release_url
+                            : L"https://github.com/nonnezzz/niropdf/releases";
+                        ShellExecuteW(hwnd, L"open", safe_url, NULL, NULL, SW_SHOWNORMAL);
                     }
                 } else {
                     wchar_t msgbuf[256];
@@ -2642,9 +2653,31 @@ static LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM l
     return DefWindowProcW(hwnd, msg, wParam, lParam);
 }
 
+static void apply_process_mitigations(void) {
+    typedef BOOL(WINAPI *SetProcMitFn)(PROCESS_MITIGATION_POLICY, PVOID, SIZE_T);
+    HMODULE k32 = GetModuleHandleW(L"kernel32.dll");
+    if (!k32) return;
+    SetProcMitFn pSetMit = (SetProcMitFn)GetProcAddress(k32, "SetProcessMitigationPolicy");
+    if (!pSetMit) return;
+
+    PROCESS_MITIGATION_IMAGE_LOAD_POLICY img_pol;
+    memset(&img_pol, 0, sizeof(img_pol));
+    img_pol.NoRemoteImages = 1;
+    img_pol.NoLowMandatoryLabelImages = 1;
+    pSetMit(ProcessImageLoadPolicy, &img_pol, sizeof(img_pol));
+
+    PROCESS_MITIGATION_STRICT_HANDLE_CHECK_POLICY hnd_pol;
+    memset(&hnd_pol, 0, sizeof(hnd_pol));
+    hnd_pol.RaiseExceptionOnInvalidHandleReference = 1;
+    hnd_pol.HandleExceptionsPermanentlyEnabled = 1;
+    pSetMit(ProcessStrictHandleCheckPolicy, &hnd_pol, sizeof(hnd_pol));
+}
+
 int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPWSTR lpCmdLine, int nCmdShow) {
     (void)hPrevInstance;
     (void)lpCmdLine;
+
+    apply_process_mitigations();
 
     int argc = 0;
     wchar_t **argv = CommandLineToArgvW(GetCommandLineW(), &argc);

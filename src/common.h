@@ -341,4 +341,34 @@ static inline COLORREF niro_theme_page_border(ReadingTheme t) {
     return niro_get_palette(t).page_border;
 }
 
+/* Strict URI scheme allowlist before passing external PDF links to ShellExecuteW */
+static inline bool niro_is_safe_external_uri(const wchar_t *uri) {
+    if (!uri) return false;
+    while (*uri == L' ' || *uri == L'\t') uri++;
+    if (!*uri) return false;
+
+    size_t prefix_len = 0;
+    if (_wcsnicmp(uri, L"https://", 8) == 0) prefix_len = 8;
+    else if (_wcsnicmp(uri, L"http://", 7) == 0) prefix_len = 7;
+    else if (_wcsnicmp(uri, L"mailto:", 7) == 0) prefix_len = 7;
+    else return false;
+
+    const wchar_t *p = uri + prefix_len;
+    if (!*p || *p == L' ' || *p == L'\t') return false;
+    for (const wchar_t *q = uri; *q; q++) {
+        if (*q < 0x20 || *q == 0x7F) return false;
+    }
+    return true;
+}
+
+static inline bool niro_is_safe_release_url(const wchar_t *uri) {
+    if (!uri) return false;
+    if (_wcsnicmp(uri, L"https://github.com/nonnezzz/niropdf/releases", 44) != 0)
+        return false;
+    for (const wchar_t *q = uri; *q; q++) {
+        if (*q < 0x20 || *q == 0x7F) return false;
+    }
+    return true;
+}
+
 #endif /* NIRO_COMMON_H */

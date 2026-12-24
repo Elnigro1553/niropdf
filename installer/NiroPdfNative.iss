@@ -18,8 +18,8 @@ AppPublisher={#MyAppPublisher}
 AppPublisherURL={#MyAppURL}
 AppSupportURL={#MyAppURL}
 AppUpdatesURL={#MyAppURL}/releases
-DefaultDirName={autopf}\{#MyAppName}
-DefaultGroupName={#MyAppName}
+DefaultDirName={autopf}\NiroPDF Native
+DefaultGroupName=NiroPDF Native
 DisableProgramGroupPage=yes
 PrivilegesRequired=lowest
 PrivilegesRequiredOverridesAllowed=dialog
@@ -28,7 +28,7 @@ ArchitecturesInstallIn64BitMode=x64compatible
 ChangesAssociations=yes
 SetupIconFile=..\assets\perrito.ico
 UninstallDisplayIcon={app}\{#MyAppExeName}
-UninstallDisplayName={#MyAppName}
+UninstallDisplayName={#MyAppName} Native
 OutputDir=..\build\installer
 OutputBaseFilename=NiroPdf-Native-Setup-{#MyAppVersion}
 Compression=lzma2/ultra64
@@ -48,8 +48,8 @@ Source: "{#MyExePath}"; DestDir: "{app}"; DestName: "{#MyAppExeName}"; Flags: ig
 Source: "..\assets\perrolibro.ico"; DestDir: "{app}"; Flags: ignoreversion
 
 [Icons]
-Name: "{autoprograms}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"
-Name: "{autodesktop}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; Tasks: desktopicon
+Name: "{autoprograms}\{#MyAppName} Native"; Filename: "{app}\{#MyAppExeName}"
+Name: "{autodesktop}\{#MyAppName} Native"; Filename: "{app}\{#MyAppExeName}"; Tasks: desktopicon
 
 [Registry]
 Root: HKA; Subkey: "Software\Classes\NiroPDF.Native.Document"; ValueType: string; ValueName: ""; ValueData: "Documento PDF (NiroPDF)"; Flags: uninsdeletekey; Tasks: associatepdf

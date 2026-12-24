@@ -30,12 +30,25 @@ static char *read_file_utf8(const wchar_t *path_w, size_t *out_len) {
 }
 
 static bool write_file_utf8(const wchar_t *path_w, const char *data, size_t len) {
-    HANDLE h = CreateFileW(path_w, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+    wchar_t tmp_path[MAX_PATH * 2];
+    if (swprintf(tmp_path, MAX_PATH * 2, L"%s.tmp", path_w) <= 0)
+        return false;
+
+    HANDLE h = CreateFileW(tmp_path, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
     if (h == INVALID_HANDLE_VALUE) return false;
     DWORD wr = 0;
-    BOOL ok = WriteFile(h, data, (DWORD)len, &wr, NULL);
+    BOOL ok = (len == 0) ? TRUE : WriteFile(h, data, (DWORD)len, &wr, NULL);
+    if (ok) FlushFileBuffers(h);
     CloseHandle(h);
-    return ok && wr == (DWORD)len;
+    if (!ok || wr != (DWORD)len) {
+        DeleteFileW(tmp_path);
+        return false;
+    }
+    if (!MoveFileExW(tmp_path, path_w, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
+        DeleteFileW(tmp_path);
+        return false;
+    }
+    return true;
 }
 
 static const char *skip_ws(const char *p) {
@@ -43,20 +56,86 @@ static const char *skip_ws(const char *p) {
     return p;
 }
 
+static const char *json_skip_string(const char *p, const char *end) {
+    if (p >= end || *p != '"') return p;
+    p++;
+    while (p < end) {
+        if (*p == '\\' && (p + 1) < end) { p += 2; continue; }
+        if (*p == '"') return p + 1;
+        p++;
+    }
+    return end;
+}
+
+static const char *json_find_matching(const char *open, const char *end, char open_ch, char close_ch) {
+    if (!open || open >= end || *open != open_ch) return NULL;
+    int depth = 1;
+    const char *p = open + 1;
+    while (p < end && depth > 0) {
+        if (*p == '"') {
+            p = json_skip_string(p, end);
+            continue;
+        }
+        if (*p == open_ch) depth++;
+        else if (*p == close_ch) {
+            depth--;
+            if (depth == 0) return p;
+        }
+        p++;
+    }
+    return NULL;
+}
+
+static const char *json_skip_value(const char *p, const char *end) {
+    while (p < end && (*p == ' ' || *p == '\t' || *p == '\r' || *p == '\n')) p++;
+    if (p >= end) return end;
+    if (*p == '"') return json_skip_string(p, end);
+    if (*p == '{') {
+        const char *cl = json_find_matching(p, end, '{', '}');
+        return cl ? (cl + 1) : end;
+    }
+    if (*p == '[') {
+        const char *cl = json_find_matching(p, end, '[', ']');
+        return cl ? (cl + 1) : end;
+    }
+    while (p < end && *p != ',' && *p != '}' && *p != ']' &&
+           *p != ' ' && *p != '\t' && *p != '\r' && *p != '\n') {
+        p++;
+    }
+    return p;
+}
+
+/* Quote-aware, depth-1 JSON object key lookup (never matches inside string values or nested objects) */
 static bool json_find_key_in_object(const char *obj_start, const char *obj_end, const char *key, const char **out_val) {
-    char pat[128];
-    snprintf(pat, sizeof(pat), "\"%s\"", key);
-    size_t klen = strlen(pat);
+    if (!obj_start || !obj_end || obj_start >= obj_end || !key) return false;
     const char *p = obj_start;
+    while (p < obj_end && (*p == ' ' || *p == '\t' || *p == '\r' || *p == '\n')) p++;
+    if (p < obj_end && *p == '{') p++;
+
+    size_t klen = strlen(key);
     while (p < obj_end) {
-        const char *hit = strstr(p, pat);
-        if (!hit || hit >= obj_end) return false;
-        const char *after = skip_ws(hit + klen);
-        if (after < obj_end && *after == ':') {
-            *out_val = skip_ws(after + 1);
+        while (p < obj_end && (*p == ' ' || *p == '\t' || *p == '\r' || *p == '\n' || *p == ',')) p++;
+        if (p >= obj_end || *p == '}') return false;
+        if (*p != '"') return false;
+
+        const char *ks = p + 1;
+        const char *ke = json_skip_string(p, obj_end);
+        if (ke <= ks || *(ke - 1) != '"') return false;
+        size_t cur_len = (size_t)((ke - 1) - ks);
+        bool match = (cur_len == klen && memcmp(ks, key, klen) == 0);
+
+        p = ke;
+        while (p < obj_end && (*p == ' ' || *p == '\t' || *p == '\r' || *p == '\n')) p++;
+        if (p >= obj_end || *p != ':') return false;
+        p++;
+        while (p < obj_end && (*p == ' ' || *p == '\t' || *p == '\r' || *p == '\n')) p++;
+        if (p >= obj_end) return false;
+
+        if (match) {
+            *out_val = p;
             return true;
         }
-        p = hit + klen;
+        p = json_skip_value(p, obj_end);
     }
     return false;
 }
@@ -188,8 +267,8 @@ int32_t storage_load_history(HistoryEntry *out_entries, int32_t max_entries) {
     const char *end = json + len;
     while (p < end && count < max_entries) {
         const char *os = strchr(p, '{');
-        if (!os) break;
-        const char *oe = strchr(os + 1, '}');
+        if (!os || os >= end) break;
+        const char *oe = json_find_matching(os, end, '{', '}');
         if (!oe) break;
 
         HistoryEntry e;
@@ -424,7 +503,7 @@ static int32_t load_all_appendix_buckets(AppDocBucket *buckets, int32_t max_buck
         if (*p != ':') break;
         p = skip_ws(p + 1);
         if (*p != '[') break;
-        const char *arr_end = strchr(p, ']');
+        const char *arr_end = json_find_matching(p, json + len, '[', ']');
         if (!arr_end) break;
 
         AppDocBucket *b = &buckets[bcount];
@@ -436,7 +515,7 @@ static int32_t load_all_appendix_buckets(AppDocBucket *buckets, int32_t max_buck
         while (ap < arr_end && b->count < NIRO_MAX_APPENDICES) {
             const char *os = strchr(ap, '{');
             if (!os || os >= arr_end) break;
-            const char *oe = strchr(os + 1, '}');
+            const char *oe = json_find_matching(os, arr_end, '{', '}');
             if (!oe || oe >= arr_end) break;
 
             AppendixEntry ae;
@@ -606,8 +685,8 @@ int32_t storage_load_sessions(ReadingSessionPlan *out_entries, int32_t max_entri
     const char *end = json + len;
     while (p < end && count < max_entries) {
         const char *os = strchr(p, '{');
-        if (!os) break;
-        const char *oe = strchr(os + 1, '}');
+        if (!os || os >= end) break;
+        const char *oe = json_find_matching(os, end, '{', '}');
         if (!oe) break;
 
         ReadingSessionPlan s;
@@ -736,7 +815,7 @@ bool storage_load_open_tabs(OpenTabsSession *out_session) {
     }
     if (json_find_key_in_object(json, json + len, "Tabs", &v) && *v == '[') {
         const char *p = v + 1;
-        const char *end = strchr(p, ']');
+        const char *end = json_find_matching(v, json + len, '[', ']');
         if (!end) end = json + len;
         while (p < end && out_session->count < NIRO_MAX_OPEN_TABS) {
             p = skip_ws(p);

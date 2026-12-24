@@ -145,6 +145,18 @@ static const wchar_t *const g_str_es[STR_COUNT] = {
     [STR_MSG_UPDATE_AVAIL_FMT]     = L"Hay una nueva versión disponible: %s\n(Actual: v%s Native C)\n\n¿Deseas abrir la página de descargas?",
     [STR_MSG_UPDATE_LATEST_FMT]    = L"Ya tienes la última versión disponible (v%s Native C).",
     [STR_MSG_UPDATE_ERR]           = L"No se pudo comprobar actualizaciones.",
+    [STR_MSG_OPEN_LINK_CONFIRM_FMT]= L"¿Deseas abrir este enlace externo?\n\n%s",
+    [STR_MSG_LINK_BLOCKED]         = L"Enlace bloqueado por seguridad (solo se permiten http, https y mailto).",
+
+    [STR_UPD_ERR_WINHTTP_LOAD]     = L"No se pudo cargar WinHTTP.",
+    [STR_UPD_ERR_WINHTTP_UNAVAIL]  = L"WinHTTP no está disponible en este sistema.",
+    [STR_UPD_ERR_SESSION]          = L"No se pudo iniciar la sesión de red.",
+    [STR_UPD_ERR_CONNECT]          = L"No se pudo conectar con GitHub.",
+    [STR_UPD_ERR_REQUEST]          = L"No se pudo crear la solicitud HTTPS.",
+    [STR_UPD_ERR_NETWORK]          = L"Error de conexión al buscar actualizaciones.",
+    [STR_UPD_ERR_HTTP_FMT]         = L"GitHub respondió con HTTP %lu.",
+    [STR_UPD_ERR_EMPTY]            = L"Respuesta vacía del servidor.",
+    [STR_UPD_ERR_NO_VER]           = L"No se encontró información de versión en GitHub.",
 };
 
 static const wchar_t *const g_str_en[STR_COUNT] = {
@@ -270,6 +282,18 @@ static const wchar_t *const g_str_en[STR_COUNT] = {
     [STR_MSG_UPDATE_AVAIL_FMT]     = L"A new version is available: %s\n(Current: v%s Native C)\n\nOpen the downloads page?",
     [STR_MSG_UPDATE_LATEST_FMT]    = L"You already have the latest version (v%s Native C).",
     [STR_MSG_UPDATE_ERR]           = L"Could not check for updates.",
+    [STR_MSG_OPEN_LINK_CONFIRM_FMT]= L"Open this external link?\n\n%s",
+    [STR_MSG_LINK_BLOCKED]         = L"Link blocked for security (only http, https, and mailto are allowed).",
+
+    [STR_UPD_ERR_WINHTTP_LOAD]     = L"Could not load WinHTTP.",
+    [STR_UPD_ERR_WINHTTP_UNAVAIL]  = L"WinHTTP is not available on this system.",
+    [STR_UPD_ERR_SESSION]          = L"Could not start network session.",
+    [STR_UPD_ERR_CONNECT]          = L"Could not connect to GitHub.",
+    [STR_UPD_ERR_REQUEST]          = L"Could not create HTTPS request.",
+    [STR_UPD_ERR_NETWORK]          = L"Connection error while checking for updates.",
+    [STR_UPD_ERR_HTTP_FMT]         = L"GitHub responded with HTTP %lu.",
+    [STR_UPD_ERR_EMPTY]            = L"Empty response from server.",
+    [STR_UPD_ERR_NO_VER]           = L"No version information found on GitHub.",
 };
 
 const wchar_t *i18n_tr(StrId id) {

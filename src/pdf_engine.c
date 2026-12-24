@@ -112,7 +112,67 @@ static fz_font *win_load_system_cjk_font(fz_context *ctx, const char *name, int 
 }
 
 static fz_font *win_load_system_fallback_font(fz_context *ctx, int script, int language, int serif, int bold, int italic) {
-    (void)script; (void)language;
+    (void)language;
+    const wchar_t *candidate = NULL;
+    switch (script) {
+#ifdef UCDN_SCRIPT_ARABIC
+        case UCDN_SCRIPT_ARABIC:
+            candidate = bold ? L"tahomabd.ttf" : L"tahoma.ttf";
+            break;
+#endif
+#ifdef UCDN_SCRIPT_HEBREW
+        case UCDN_SCRIPT_HEBREW:
+            candidate = bold ? L"arialbd.ttf" : L"arial.ttf";
+            break;
+#endif
+#ifdef UCDN_SCRIPT_THAI
+        case UCDN_SCRIPT_THAI:
+            candidate = bold ? L"leelawdb.ttf" : L"leelawui.ttf";
+            break;
+#endif
+#ifdef UCDN_SCRIPT_DEVANAGARI
+        case UCDN_SCRIPT_DEVANAGARI:
+#ifdef UCDN_SCRIPT_BENGALI
+        case UCDN_SCRIPT_BENGALI:
+#endif
+#ifdef UCDN_SCRIPT_GURMUKHI
+        case UCDN_SCRIPT_GURMUKHI:
+#endif
+#ifdef UCDN_SCRIPT_GUJARATI
+        case UCDN_SCRIPT_GUJARATI:
+#endif
+#ifdef UCDN_SCRIPT_TAMIL
+        case UCDN_SCRIPT_TAMIL:
+#endif
+#ifdef UCDN_SCRIPT_TELUGU
+        case UCDN_SCRIPT_TELUGU:
+#endif
+#ifdef UCDN_SCRIPT_KANNADA
+        case UCDN_SCRIPT_KANNADA:
+#endif
+#ifdef UCDN_SCRIPT_MALAYALAM
+        case UCDN_SCRIPT_MALAYALAM:
+#endif
+            candidate = bold ? L"NirmalaB.ttf" : L"Nirmala.ttf";
+            break;
+#endif
+#ifdef UCDN_SCRIPT_ETHIOPIC
+        case UCDN_SCRIPT_ETHIOPIC:
+            candidate = bold ? L"ebrimabd.ttf" : L"ebrima.ttf";
+            break;
+#endif
+#ifdef UCDN_SCRIPT_COMMON
+        case UCDN_SCRIPT_COMMON:
+            candidate = L"seguisym.ttf";
+            break;
+#endif
+        default:
+            break;
+    }
+    if (candidate) {
+        fz_font *f = win_load_font_file(ctx, "SystemScriptFallback", candidate, 0);
+        if (f) return f;
+    }
     return win_load_system_font(ctx, serif ? "Times" : "Arial", bold, italic, 0);
 }
 
