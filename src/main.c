@@ -2220,7 +2220,8 @@ static LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM l
                         wchar_t *uw = niro_utf8_to_wide(lnk.uri);
                         if (uw) {
                             if (!niro_is_safe_external_uri(uw)) {
-                                set_status_text(app, i18n_tr(STR_MSG_LINK_BLOCKED));
+                                wcscpy_s(app->status_override, 256, i18n_tr(STR_MSG_LINK_BLOCKED));
+                                invalidate_statusbar(app);
                             } else {
                                 wchar_t qbuf[640];
                                 swprintf(qbuf, 640, i18n_tr(STR_MSG_OPEN_LINK_CONFIRM_FMT), uw);
