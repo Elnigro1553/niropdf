@@ -1,0 +1,7 @@
+D:\antigravity local\Lector\publish\NiroPdf.exe
+D:\antigravity local\Lector\publish\perrolibro.ico
+D:\antigravity local\Lector\publish\NiroPdf.dll
+D:\antigravity local\Lector\publish\NiroPdf.deps.json
+D:\antigravity local\Lector\publish\NiroPdf.runtimeconfig.json
+D:\antigravity local\Lector\publish\NiroPdf.pdb
+D:\antigravity local\Lector\publish\pdfium.dll

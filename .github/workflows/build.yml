@@ -1,0 +1,106 @@
+name: Build & Release NiroPDF Native C
+
+on:
+  push:
+    branches:
+      - main
+      - native-c-level4
+    tags:
+      - "v*"
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows-x64:
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: pwsh
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Cache MuPDF 1.28.7 stripped libraries
+        id: mupdf-cache
+        uses: actions/cache@v4
+        with:
+          path: |
+            thirdparty/mupdf-1.28.7-source
+            build/libmupdf_stripped.lib
+            build/libthirdparty_stripped.lib
+            build/libresources_base14.lib
+          key: mupdf-1.28.7-win-x64-${{ hashFiles('scripts/fetch_mupdf.ps1', 'scripts/build_mupdf.ps1') }}
+
+      - name: Fetch and build MuPDF stripped libraries
+        if: steps.mupdf-cache.outputs.cache-hit != 'true'
+        run: |
+          powershell -ExecutionPolicy Bypass -File scripts/fetch_mupdf.ps1
+          powershell -ExecutionPolicy Bypass -File scripts/build_mupdf.ps1
+
+      - name: Build NiroPDF Native C (x64)
+        run: |
+          powershell -ExecutionPolicy Bypass -File scripts/build_app.ps1
+          powershell -ExecutionPolicy Bypass -File scripts/package_portable.ps1
+
+      - name: Run automated self-tests (ASAN + Release)
+        run: |
+          powershell -ExecutionPolicy Bypass -File scripts/run_tests.ps1
+
+      - name: Run smoke benchmark (4,096-page synthetic PDF)
+        run: |
+          powershell -ExecutionPolicy Bypass -File scripts/gen_bench_pdf.ps1
+          .\build\niropdf.exe --bench bench\biblia_4096.pdf jesus bench\ci_smoke.txt
+          Get-Content bench\ci_smoke.txt
+
+      - name: Build Inno Setup installer
+        run: |
+          $iscc = @(
+            "C:\Program Files (x86)\Inno Setup 6\ISCC.exe",
+            "C:\Program Files\Inno Setup 6\ISCC.exe",
+            "$env:LOCALAPPDATA\Programs\Inno Setup 6\ISCC.exe"
+          ) | Where-Object { Test-Path $_ } | Select-Object -First 1
+          if (-not $iscc) {
+            choco install innosetup -y --no-progress
+            $iscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
+          }
+          & $iscc installer\NiroPdfNative.iss
+
+      - name: Generate SHA256SUMS.txt
+        run: |
+          $setup = Get-ChildItem build\installer\NiroPdf-Native-Setup-*.exe | Select-Object -First 1
+          $files = @("build\niropdf.exe", "build\NiroPdf-Native-win-x64.zip", $setup.FullName)
+          $lines = foreach ($f in $files) {
+            $h = (Get-FileHash $f -Algorithm SHA256).Hash.ToLower()
+            $name = Split-Path -Leaf $f
+            "$h  $name"
+          }
+          [System.IO.File]::WriteAllLines("build\SHA256SUMS.txt", $lines, [System.Text.Encoding]::ASCII)
+          Get-Content build\SHA256SUMS.txt
+
+      - name: Upload CI artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: niropdf-native-win-x64
+          path: |
+            build/niropdf.exe
+            build/NiroPdf-Native-win-x64.zip
+            build/installer/NiroPdf-Native-Setup-*.exe
+            build/SHA256SUMS.txt
+
+      - name: Publish GitHub Release on version tag
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $tag = "${{ github.ref_name }}"
+          $setup = Get-ChildItem build\installer\NiroPdf-Native-Setup-*.exe | Select-Object -First 1
+          $exists = gh release view $tag --repo $env:GITHUB_REPOSITORY 2>$null
+          if ($LASTEXITCODE -eq 0) {
+            gh release upload $tag build\NiroPdf-Native-win-x64.zip build\niropdf.exe $setup.FullName build\SHA256SUMS.txt --repo $env:GITHUB_REPOSITORY --clobber
+          } else {
+            gh release create $tag build\NiroPdf-Native-win-x64.zip build\niropdf.exe $setup.FullName build\SHA256SUMS.txt --repo $env:GITHUB_REPOSITORY --title "NiroPDF $tag Native C (x64)" --generate-notes
+          }

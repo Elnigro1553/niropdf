@@ -1,10 +1,9 @@
-# .NET / Visual Studio
-bin/
-obj/
-publish/
-installer/output/
-*.user
-*.suo
-*.vs/
-.vs/
-*.zip
+thirdparty/
+build/
+*.exe
+*.obj
+*.lib
+*.pdb
+*.ilk
+*.exp
+bench/
