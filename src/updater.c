@@ -175,7 +175,7 @@ static DWORD WINAPI updater_thread_proc(LPVOID param) {
         goto done;
     }
 
-    hReq = pReq(hConn, L"GET", L"/repos/nonnezzz/niropdf/releases/latest", NULL, WINHTTP_NO_REFERER, WINHTTP_DEFAULT_ACCEPT_TYPES, WINHTTP_FLAG_SECURE);
+    hReq = pReq(hConn, L"GET", L"/repos/Elnigro1553/niropdf/releases/latest", NULL, WINHTTP_NO_REFERER, WINHTTP_DEFAULT_ACCEPT_TYPES, WINHTTP_FLAG_SECURE);
     if (!hReq) {
         wcscpy_s(res->error_msg, 256, i18n_tr(STR_UPD_ERR_REQUEST));
         goto done;
@@ -227,11 +227,11 @@ static DWORD WINAPI updater_thread_proc(LPVOID param) {
 
     wchar_t *tag_w = niro_utf8_to_wide(tag_u8);
     if (tag_w) { wcsncpy_s(res->latest_tag, 32, tag_w, _TRUNCATE); free(tag_w); }
-    wchar_t *url_w = niro_utf8_to_wide(url_u8[0] ? url_u8 : "https://github.com/nonnezzz/niropdf/releases");
+    wchar_t *url_w = niro_utf8_to_wide(url_u8[0] ? url_u8 : "https://github.com/Elnigro1553/niropdf/releases");
     if (url_w && niro_is_safe_release_url(url_w)) {
         wcsncpy_s(res->release_url, 512, url_w, _TRUNCATE);
     } else {
-        wcscpy_s(res->release_url, 512, L"https://github.com/nonnezzz/niropdf/releases");
+        wcscpy_s(res->release_url, 512, L"https://github.com/Elnigro1553/niropdf/releases");
     }
     free(url_w);
 

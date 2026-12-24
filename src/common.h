@@ -363,7 +363,7 @@ static inline bool niro_is_safe_external_uri(const wchar_t *uri) {
 
 static inline bool niro_is_safe_release_url(const wchar_t *uri) {
     if (!uri) return false;
-    if (_wcsnicmp(uri, L"https://github.com/nonnezzz/niropdf/releases", 44) != 0)
+    if (_wcsnicmp(uri, L"https://github.com/Elnigro1553/niropdf/releases", 47) != 0)
         return false;
     for (const wchar_t *q = uri; *q; q++) {
         if (*q < 0x20 || *q == 0x7F) return false;

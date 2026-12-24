@@ -2587,7 +2587,7 @@ static LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM l
                     if (MessageBoxW(hwnd, msgbuf, NIRO_APP_NAME, MB_YESNO | MB_ICONINFORMATION) == IDYES) {
                         const wchar_t *safe_url = niro_is_safe_release_url(res->release_url)
                             ? res->release_url
-                            : L"https://github.com/nonnezzz/niropdf/releases";
+                            : L"https://github.com/Elnigro1553/niropdf/releases";
                         ShellExecuteW(hwnd, L"open", safe_url, NULL, NULL, SW_SHOWNORMAL);
                     }
                 } else {

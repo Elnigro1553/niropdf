@@ -3,7 +3,7 @@
 #define MyAppName "NiroPDF"
 #define MyAppVersion "2.1.0"
 #define MyAppPublisher "NiroPDF"
-#define MyAppURL "https://github.com/nonnezzz/niropdf"
+#define MyAppURL "https://github.com/Elnigro1553/niropdf"
 #define MyAppExeName "niropdf.exe"
 #ifndef MyExePath
   #define MyExePath "..\build\niropdf.exe"

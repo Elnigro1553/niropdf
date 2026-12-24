@@ -352,10 +352,10 @@ int run_selftest(void) {
              !niro_is_safe_external_uri(L"https://example.com/\r\nbad"),
              "external URI allowlist blocks unsafe schemes & control chars");
 
-    ST_CHECK(niro_is_safe_release_url(L"https://github.com/nonnezzz/niropdf/releases/tag/v2.1.0") &&
+    ST_CHECK(niro_is_safe_release_url(L"https://github.com/Elnigro1553/niropdf/releases/tag/v2.1.0") &&
              !niro_is_safe_release_url(L"https://evil.example.com/releases") &&
              !niro_is_safe_release_url(L"file:///C:/evil.exe"),
-             "release URL validation restricts to fork releases");
+             "release URL validation restricts to repo releases");
 
     /* Quote/brace-aware JSON storage round-trip with {} and [] inside paths & names */
     HistoryEntry h_br; memset(&h_br, 0, sizeof(h_br));
