@@ -2,6 +2,16 @@
 
 Todos los cambios relevantes de **NiroPDF Native C** (basado en la referencia de diseño de `Elnigro1553/niropdf`).
 
+## [2.1.1] — 2026-12-26
+
+### Seguridad y robustez (incluye mejoras integradas de `Elnigro1553/niropdf`)
+- **Validación estricta de enlaces externos y URLs de release:** allowlist `http`/`https`/`mailto` con diálogo de confirmación y truncado seguro (`preview[464]`) para URLs muy largas; `niro_is_safe_release_url` ahora exige límite de separador (`\0`, `/` o `?`) tras `.../releases`.
+- **Mitigaciones de proceso en tiempo de arranque:** `ProcessImageLoadPolicy` (`NoRemoteImages`, `NoLowMandatoryLabelImages`, `PreferSystem32Images`) y `ProcessStrictHandleCheckPolicy`.
+- **Almacenamiento JSON y updater endurecidos:** parser consciente de comillas, escapes y profundidad (`{}`/`[]` dentro de cadenas), escáner exterior `json_find_char_outside_strings`, escrituras atómicas (`*.tmp` + `FlushFileBuffers` + `MoveFileExW`), decodificación de escapes `\uXXXX` en `updater.c` y mensajes localizados ES/EN.
+- **Fallback de fuentes por script Unicode:** mapeo bajo demanda a fuentes integradas de Windows (árabe, hebreo, tailandés, índicos, etíope y símbolos).
+- **Instalador y CI:** reemplazo limpio de la versión anterior C# (mismo `AppId`, limpieza de DLLs antiguas y ProgID) y eliminación del trigger inexistente `native-c-level4` en `.github/workflows/build.yml`.
+- **Pruebas:** **30/30** comprobaciones `--selftest` en ASAN y Release (allowlist de URIs, límite de prefijo de releases, rutas con `{}`/`[]` y llaves `{` sueltas dentro de cadenas).
+
 ## [2.1.0] — 2026-12-23
 
 ### Lectura y estudio

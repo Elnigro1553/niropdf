@@ -96,11 +96,29 @@ static bool extract_json_string(const char *json, const char *key, char *out, si
             while (*p && *p != '"' && n + 1 < cap) {
                 if (*p == '\\' && *(p + 1)) {
                     p++;
-                    if (*p == 'n') out[n++] = '\n';
-                    else if (*p == 'r') out[n++] = '\r';
-                    else if (*p == 't') out[n++] = '\t';
-                    else out[n++] = *p;
-                    p++;
+                    if (*p == 'n') { out[n++] = '\n'; p++; }
+                    else if (*p == 'r') { out[n++] = '\r'; p++; }
+                    else if (*p == 't') { out[n++] = '\t'; p++; }
+                    else if (*p == 'u' && p[1] && p[2] && p[3] && p[4]) {
+                        unsigned int cp = 0;
+                        if (sscanf(p + 1, "%4x", &cp) == 1) {
+                            p += 5;
+                            if (cp < 0x80 && n + 1 < cap) {
+                                out[n++] = (char)cp;
+                            } else if (cp < 0x800 && n + 2 < cap) {
+                                out[n++] = (char)(0xC0 | (cp >> 6));
+                                out[n++] = (char)(0x80 | (cp & 0x3F));
+                            } else if (cp <= 0xFFFF && n + 3 < cap) {
+                                out[n++] = (char)(0xE0 | (cp >> 12));
+                                out[n++] = (char)(0x80 | ((cp >> 6) & 0x3F));
+                                out[n++] = (char)(0x80 | (cp & 0x3F));
+                            }
+                        } else {
+                            out[n++] = *p++;
+                        }
+                    } else {
+                        out[n++] = *p++;
+                    }
                 } else {
                     out[n++] = *p++;
                 }

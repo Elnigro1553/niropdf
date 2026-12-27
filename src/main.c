@@ -2223,8 +2223,17 @@ static LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM l
                                 wcscpy_s(app->status_override, 256, i18n_tr(STR_MSG_LINK_BLOCKED));
                                 invalidate_statusbar(app);
                             } else {
+                                wchar_t preview[464];
+                                size_t ulen = wcslen(uw);
+                                if (ulen > 460) {
+                                    wcsncpy_s(preview, 464, uw, 460);
+                                    preview[460] = L'\x2026';
+                                    preview[461] = L'\0';
+                                } else {
+                                    wcsncpy_s(preview, 464, uw, _TRUNCATE);
+                                }
                                 wchar_t qbuf[640];
-                                swprintf(qbuf, 640, i18n_tr(STR_MSG_OPEN_LINK_CONFIRM_FMT), uw);
+                                swprintf_s(qbuf, 640, i18n_tr(STR_MSG_OPEN_LINK_CONFIRM_FMT), preview);
                                 if (MessageBoxW(hwnd, qbuf, NIRO_APP_NAME, MB_YESNO | MB_ICONQUESTION) == IDYES) {
                                     ShellExecuteW(hwnd, L"open", uw, NULL, NULL, SW_SHOWNORMAL);
                                 }
@@ -2665,6 +2674,7 @@ static void apply_process_mitigations(void) {
     memset(&img_pol, 0, sizeof(img_pol));
     img_pol.NoRemoteImages = 1;
     img_pol.NoLowMandatoryLabelImages = 1;
+    img_pol.PreferSystem32Images = 1;
     pSetMit(ProcessImageLoadPolicy, &img_pol, sizeof(img_pol));
 
     PROCESS_MITIGATION_STRICT_HANDLE_CHECK_POLICY hnd_pol;

@@ -67,6 +67,18 @@ static const char *json_skip_string(const char *p, const char *end) {
     return end;
 }
 
+static const char *json_find_char_outside_strings(const char *p, const char *end, char target) {
+    while (p < end) {
+        if (*p == '"') {
+            p = json_skip_string(p, end);
+            continue;
+        }
+        if (*p == target) return p;
+        p++;
+    }
+    return NULL;
+}
+
 static const char *json_find_matching(const char *open, const char *end, char open_ch, char close_ch) {
     if (!open || open >= end || *open != open_ch) return NULL;
     int depth = 1;
@@ -266,7 +278,7 @@ int32_t storage_load_history(HistoryEntry *out_entries, int32_t max_entries) {
     const char *p = json;
     const char *end = json + len;
     while (p < end && count < max_entries) {
-        const char *os = strchr(p, '{');
+        const char *os = json_find_char_outside_strings(p, end, '{');
         if (!os || os >= end) break;
         const char *oe = json_find_matching(os, end, '{', '}');
         if (!oe) break;
@@ -513,7 +525,7 @@ static int32_t load_all_appendix_buckets(AppDocBucket *buckets, int32_t max_buck
 
         const char *ap = p + 1;
         while (ap < arr_end && b->count < NIRO_MAX_APPENDICES) {
-            const char *os = strchr(ap, '{');
+            const char *os = json_find_char_outside_strings(ap, arr_end, '{');
             if (!os || os >= arr_end) break;
             const char *oe = json_find_matching(os, arr_end, '{', '}');
             if (!oe || oe >= arr_end) break;
@@ -684,7 +696,7 @@ int32_t storage_load_sessions(ReadingSessionPlan *out_entries, int32_t max_entri
     const char *p = json;
     const char *end = json + len;
     while (p < end && count < max_entries) {
-        const char *os = strchr(p, '{');
+        const char *os = json_find_char_outside_strings(p, end, '{');
         if (!os || os >= end) break;
         const char *oe = json_find_matching(os, end, '{', '}');
         if (!oe) break;

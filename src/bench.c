@@ -352,10 +352,13 @@ int run_selftest(void) {
              !niro_is_safe_external_uri(L"https://example.com/\r\nbad"),
              "external URI allowlist blocks unsafe schemes & control chars");
 
-    ST_CHECK(niro_is_safe_release_url(L"https://github.com/Elnigro1553/niropdf/releases/tag/v2.1.0") &&
+    ST_CHECK(niro_is_safe_release_url(L"https://github.com/Elnigro1553/niropdf/releases") &&
+             niro_is_safe_release_url(L"https://github.com/Elnigro1553/niropdf/releases/tag/v2.1.0") &&
+             !niro_is_safe_release_url(L"https://github.com/Elnigro1553/niropdf/releases.evil.com/x") &&
+             !niro_is_safe_release_url(L"https://github.com/Elnigro1553/niropdf/releases_fake") &&
              !niro_is_safe_release_url(L"https://evil.example.com/releases") &&
              !niro_is_safe_release_url(L"file:///C:/evil.exe"),
-             "release URL validation restricts to repo releases");
+             "release URL validation restricts to repo releases with separator boundary");
 
     /* Quote/brace-aware JSON storage round-trip with {} and [] inside paths & names */
     HistoryEntry h_br; memset(&h_br, 0, sizeof(h_br));
@@ -367,6 +370,13 @@ int run_selftest(void) {
     ST_CHECK(h_br_ok && h_br_out.last_page_index == 7 && h_br_out.page_count == 50 &&
              h_br_out.zoom_mode == ZOOM_MANUAL && h_br_out.zoom > 1.70 && h_br_out.zoom < 1.80,
              "JSON parser handles braces {}, brackets [] and key names inside strings");
+
+    /* Stray '{' inside a string outside objects must not desynchronize outer scanner */
+    const char *stray_brace = "[\"not-an-obj {\\\"FilePath\\\":\\\"fake\\\"}\",{\"FilePath\":\"C:\\\\ok.pdf\",\"LastPageIndex\":3,\"PageCount\":10}]";
+    write_bytes_file(bad_hist, stray_brace, strlen(stray_brace));
+    hn = storage_load_history(list, NIRO_MAX_HISTORY);
+    ST_CHECK(hn == 1 && wcscmp(list[0].file_path, L"C:\\ok.pdf") == 0 && list[0].last_page_index == 3,
+             "JSON outer scanner skips stray braces inside strings");
 
     /* Restore LOCALAPPDATA and remove temp dir */
     SetEnvironmentVariableW(L"LOCALAPPDATA", old_local[0] ? old_local : NULL);

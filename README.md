@@ -1,6 +1,6 @@
-# NiroPDF Native C (v2.1.0)
+# NiroPDF Native C (v2.1.1)
 
-Lector de PDF nativo en **C puro (C17)** + **Win32 GDI** + **MuPDF 1.28.7 *stripped*** (solo PDF, sin fuentes Noto/CJK embebidas, sin JavaScript, sin OCR ni formatos secundarios). Diseñado a partir de la referencia de **`Elnigro1553/niropdf`** para lectura rápida y estudio con consumo mínimo de memoria en un único ejecutable portable de **4.71 MB**.
+Lector de PDF nativo en **C puro (C17)** + **Win32 GDI** + **MuPDF 1.28.7 *stripped*** (solo PDF, sin fuentes Noto/CJK embebidas, sin JavaScript, sin OCR ni formatos secundarios). Diseñado a partir de la referencia de **`Elnigro1553/niropdf`** para lectura rápida y estudio con consumo mínimo de memoria en un único ejecutable portable de **~4.8 MB**.
 
 ## Características principales
 
@@ -21,10 +21,11 @@ Lector de PDF nativo en **C puro (C17)** + **Win32 GDI** + **MuPDF 1.28.7 *strip
 - **Sesiones de lectura y progreso:** pantalla de Inicio con documentos recientes (`history.json`, barra de progreso, fecha relativa y limpieza individual o total) y planes diarios con cronómetro en la barra inferior (`sessions.json`).
 
 ### Sistema y compatibilidad
-- **Ejecutable único portable (`niropdf.exe`, ~4.7 MB):** CRT estático (`/MT`, `/LTCG`, `/OPT:REF`, `/OPT:ICF`, `/utf-8`), icono y manifest `PerMonitorV2` embebidos, y metadatos `VS_VERSION_INFO` (`2.1.0.0`).
+- **Ejecutable único portable (`niropdf.exe`, ~4.8 MB):** CRT estático (`/MT`, `/LTCG`, `/OPT:REF`, `/OPT:ICF`, `/utf-8`), icono y manifest `PerMonitorV2` embebidos, y metadatos `VS_VERSION_INFO` (`2.1.1.0`).
 - **Solo 7 DLLs nativas de Windows:** `KERNEL32`, `USER32`, `GDI32`, `COMDLG32`, `COMCTL32`, `SHELL32`, `ADVAPI32` (WinHTTP y UxTheme se cargan dinámicamente bajo demanda).
 - **Pestañas múltiples con hibernación total:** solo la pestaña activa permanece cargada (las demás quedan a 0 MB); la sesión se restaura automáticamente (`open_tabs.json`).
-- **Instancia única (`WM_COPYDATA`)**, **impresión nativa (`Ctrl+P`, bandas limitadas a 300 DPI)**, **PDFs cifrados con contraseña**, **interfaz bilingüe ES / EN (`Ctrl+Shift+L` o botón en Inicio)**, **asociación `.pdf` en `HKCU`** (sin requerir administrador) y mitigaciones MSVC (`/GS`, `/guard:cf`, `/DYNAMICBASE`, `/NXCOMPAT`, `/HIGHENTROPYVA`, `/CETCOMPAT`).
+- **Seguridad y robustez (0 MB extra):** mitigaciones en arranque (`ProcessImageLoadPolicy` con `NoRemoteImages`, `NoLowMandatoryLabelImages` y `PreferSystem32Images`; `ProcessStrictHandleCheckPolicy`), confirmación y lista blanca estricta para enlaces externos (`http`/`https`/`mailto`), escrituras JSON atómicas (`*.tmp` + `MoveFileExW`), parser consciente de comillas y escapes, y mitigaciones MSVC (`/GS`, `/guard:cf`, `/DYNAMICBASE`, `/NXCOMPAT`, `/HIGHENTROPYVA`, `/CETCOMPAT`).
+- **Instancia única (`WM_COPYDATA`)**, **impresión nativa (`Ctrl+P`, bandas limitadas a 300 DPI)**, **PDFs cifrados con contraseña**, **fallback de fuentes Windows por script Unicode**, **interfaz bilingüe ES / EN (`Ctrl+Shift+L` o botón en Inicio)** y **asociación `.pdf` en `HKCU`** (sin requerir administrador).
 
 ## Atajos de teclado
 

@@ -2,7 +2,7 @@
 ; Sin requisito de .NET ni VC++ Redistributable — 1 solo ejecutable portable (~4.7 MB)
 ; Reemplaza limpiamente la versión anterior de NiroPDF (C# / .NET)
 #define MyAppName "NiroPDF"
-#define MyAppVersion "2.1.0"
+#define MyAppVersion "2.1.1"
 #define MyAppPublisher "Elnigro1553"
 #define MyAppURL "https://github.com/Elnigro1553/niropdf"
 #define MyAppExeName "niropdf.exe"

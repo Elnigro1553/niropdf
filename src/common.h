@@ -365,6 +365,9 @@ static inline bool niro_is_safe_release_url(const wchar_t *uri) {
     if (!uri) return false;
     if (_wcsnicmp(uri, L"https://github.com/Elnigro1553/niropdf/releases", 47) != 0)
         return false;
+    wchar_t sep = uri[47];
+    if (sep != L'\0' && sep != L'/' && sep != L'?')
+        return false;
     for (const wchar_t *q = uri; *q; q++) {
         if (*q < 0x20 || *q == 0x7F) return false;
     }
