@@ -36,8 +36,8 @@ UninstallDisplayIcon={app}\{#MyAppExeName}
 UninstallDisplayName={#MyAppName}
 OutputDir=..\build\installer
 OutputBaseFilename=NiroPdf-Native-Setup-{#MyAppVersion}
-Compression=lzma2/ultra64
-SolidCompression=yes
+Compression=zip
+SolidCompression=no
 WizardStyle=modern
 
 [Languages]
