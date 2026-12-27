@@ -1,5 +1,5 @@
 #include "niro_search.h"
-#include <ctype.h>
+#include "pdf_cs_lexer.h"
 
 /* 2D affine matrix: [a b c d e f] matching PDF spec (row vector [x y 1] * M) */
 typedef struct PdfMat {
@@ -314,69 +314,15 @@ static void emit_pdf_bytes(ExtractCtx *ctx, const uint8_t *bytes, size_t len) {
     }
 }
 
-typedef struct OpArg {
-    uint8_t kind; /* 0=num, 1=name, 2=str, 3=hex, 4=array */
-    double num;
-    NiroSpan span;
-} OpArg;
-
 static void parse_content_stream(ExtractCtx *ctx, const uint8_t *data, size_t len, const PageResMap *res, int depth) {
     if (depth > 4 || !data || len == 0) return;
     NiroSpan s = { data, len };
-    OpArg args[32];
+    PdfCsArg args[32];
     int argc = 0;
+    const uint8_t *os = NULL;
+    size_t olen = 0;
 
-    while (s.len > 0) {
-        s = niro_pdf_skip_ws(s);
-        if (s.len == 0) break;
-        uint8_t c = s.ptr[0];
-
-        if (c == '(') {
-            NiroSpan r = s;
-            niro_pdf_parse_string(s, NULL, &r);
-            if (argc < 32) { args[argc].kind = 2; args[argc].span = (NiroSpan){ s.ptr, (size_t)(r.ptr - s.ptr) }; argc++; }
-            s = r; continue;
-        }
-        if (c == '<') {
-            if (s.len >= 2 && s.ptr[1] == '<') {
-                s = niro_pdf_skip_value(s);
-                continue;
-            }
-            NiroSpan r = s;
-            niro_pdf_parse_hex_string(s, NULL, &r);
-            if (argc < 32) { args[argc].kind = 3; args[argc].span = (NiroSpan){ s.ptr, (size_t)(r.ptr - s.ptr) }; argc++; }
-            s = r; continue;
-        }
-        if (c == '[') {
-            NiroSpan r = niro_pdf_skip_value(s);
-            if (argc < 32) { args[argc].kind = 4; args[argc].span = (NiroSpan){ s.ptr, (size_t)(r.ptr - s.ptr) }; argc++; }
-            s = r; continue;
-        }
-        if (c == '/') {
-            NiroSpan r = s;
-            niro_pdf_parse_name(s, NULL, 0, &r);
-            if (argc < 32) { args[argc].kind = 1; args[argc].span = (NiroSpan){ s.ptr, (size_t)(r.ptr - s.ptr) }; argc++; }
-            s = r; continue;
-        }
-        if ((c >= '0' && c <= '9') || c == '-' || c == '+' || c == '.') {
-            double num = 0.0;
-            NiroSpan r = s;
-            if (niro_pdf_parse_number(s, &num, &r)) {
-                if (argc < 32) { args[argc].kind = 0; args[argc].num = num; argc++; }
-                s = r; continue;
-            }
-        }
-
-        /* Operator token */
-        const uint8_t *os = s.ptr;
-        while (s.len > 0 && !isspace((unsigned char)s.ptr[0]) &&
-               s.ptr[0] != '/' && s.ptr[0] != '(' && s.ptr[0] != ')' &&
-               s.ptr[0] != '<' && s.ptr[0] != '>' && s.ptr[0] != '[' &&
-               s.ptr[0] != ']' && s.ptr[0] != '%') {
-            s.ptr++; s.len--;
-        }
-        size_t olen = (size_t)(s.ptr - os);
-        if (olen == 0) { s.ptr++; s.len--; continue; }
+    while (pdf_cs_next_op(&s, args, 32, &argc, &os, &olen)) {
 
         if (olen == 2 && os[0] == 'B' && os[1] == 'T') {
             ctx->in_text = true;
@@ -425,7 +371,7 @@ static void parse_content_stream(ExtractCtx *ctx, const uint8_t *data, size_t le
         } else if (olen == 2 && os[0] == 'T' && os[1] == 's' && argc >= 1) {
             ctx->gs_stack[ctx->gs_top].rise = args[argc-1].num;
         } else if (olen == 2 && os[0] == 'T' && os[1] == 'j' && argc >= 1) {
-            OpArg a = args[argc - 1];
+            PdfCsArg a = args[argc - 1];
             bool ok = false;
             if (a.kind == 2) ok = niro_pdf_parse_string(a.span, &ctx->scratch->str_buf, NULL);
             else if (a.kind == 3) ok = niro_pdf_parse_hex_string(a.span, &ctx->scratch->str_buf, NULL);
@@ -457,7 +403,7 @@ static void parse_content_stream(ExtractCtx *ctx, const uint8_t *data, size_t le
         } else if (olen == 1 && os[0] == '\'' && argc >= 1) {
             ctx->tlm = mat_mul((PdfMat){ 1, 0, 0, 1, 0, -ctx->gs_stack[ctx->gs_top].leading }, ctx->tlm);
             ctx->tm = ctx->tlm;
-            OpArg a = args[argc - 1];
+            PdfCsArg a = args[argc - 1];
             bool ok = false;
             if (a.kind == 2) ok = niro_pdf_parse_string(a.span, &ctx->scratch->str_buf, NULL);
             else if (a.kind == 3) ok = niro_pdf_parse_hex_string(a.span, &ctx->scratch->str_buf, NULL);
@@ -467,7 +413,7 @@ static void parse_content_stream(ExtractCtx *ctx, const uint8_t *data, size_t le
             ctx->gs_stack[ctx->gs_top].char_space = args[argc-2].num;
             ctx->tlm = mat_mul((PdfMat){ 1, 0, 0, 1, 0, -ctx->gs_stack[ctx->gs_top].leading }, ctx->tlm);
             ctx->tm = ctx->tlm;
-            OpArg a = args[argc - 1];
+            PdfCsArg a = args[argc - 1];
             bool ok = false;
             if (a.kind == 2) ok = niro_pdf_parse_string(a.span, &ctx->scratch->str_buf, NULL);
             else if (a.kind == 3) ok = niro_pdf_parse_hex_string(a.span, &ctx->scratch->str_buf, NULL);

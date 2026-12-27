@@ -32,7 +32,7 @@ void sidebar_refresh_results(SidebarState *sb, int32_t active_match);
 void sidebar_open_results_tab(SidebarState *sb, PdfEngineState *eng, int32_t page_count, int32_t current_page);
 HWND sidebar_get_filter_edit(const SidebarState *sb);
 
-/* Handles WM_NOTIFY from SysTreeView32 */
+/* Handles WM_NOTIFY from NiroSidebarOutline virtualized panel */
 bool sidebar_handle_notify(SidebarState *sb, NMHDR *nm);
 
 #endif /* NIRO_SIDEBAR_H */

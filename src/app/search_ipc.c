@@ -70,10 +70,11 @@ static void append_cp_utf16(wchar_t *dst, size_t cap, size_t *io_len, uint32_t c
     }
 }
 
-static void build_snippet_from_extracted(const NiroExtractedChar *chars, size_t total_len,
-                                         size_t match_idx, size_t match_len, SearchSnippet *out) {
+static void build_snippet_generic(const void *base, size_t stride, size_t orig_off, size_t norm_off,
+                                  size_t total_len, size_t match_idx, size_t match_len, SearchSnippet *out) {
     memset(out, 0, sizeof(*out));
-    if (!chars || match_idx >= total_len) return;
+    if (!base || match_idx >= total_len) return;
+    const uint8_t *bytes = (const uint8_t *)base;
     const size_t cap = 64, max_chars = cap - 2;
     size_t start = (match_idx > 18) ? (match_idx - 18) : 0;
     size_t match_end = match_idx + match_len;
@@ -81,20 +82,23 @@ static void build_snippet_from_extracted(const NiroExtractedChar *chars, size_t 
     size_t len = 0;
     if (start > 0) out->text[len++] = L'\x2026';
     for (size_t k = start; k < match_idx && len < 22; k++) {
-        uint32_t cp = chars[k].orig_cp ? chars[k].orig_cp : chars[k].norm_cp;
-        append_cp_utf16(out->text, cap - 1, &len, cp);
+        uint32_t orig = *(const uint32_t *)(bytes + k * stride + orig_off);
+        uint32_t norm = *(const uint32_t *)(bytes + k * stride + norm_off);
+        append_cp_utf16(out->text, cap - 1, &len, orig ? orig : norm);
     }
     size_t ms = len;
     for (size_t k = match_idx; k < match_end && len < max_chars; k++) {
-        uint32_t cp = chars[k].orig_cp ? chars[k].orig_cp : chars[k].norm_cp;
-        append_cp_utf16(out->text, cap - 1, &len, cp);
+        uint32_t orig = *(const uint32_t *)(bytes + k * stride + orig_off);
+        uint32_t norm = *(const uint32_t *)(bytes + k * stride + norm_off);
+        append_cp_utf16(out->text, cap - 1, &len, orig ? orig : norm);
     }
     size_t me = len;
     size_t k = match_end;
     while (k < total_len && len < max_chars) {
-        uint32_t cp = chars[k].orig_cp ? chars[k].orig_cp : chars[k].norm_cp;
+        uint32_t orig = *(const uint32_t *)(bytes + k * stride + orig_off);
+        uint32_t norm = *(const uint32_t *)(bytes + k * stride + norm_off);
         size_t before = len;
-        append_cp_utf16(out->text, cap - 1, &len, cp);
+        append_cp_utf16(out->text, cap - 1, &len, orig ? orig : norm);
         if (len == before) break;
         k++;
     }
@@ -104,37 +108,20 @@ static void build_snippet_from_extracted(const NiroExtractedChar *chars, size_t 
     out->match_len = (uint8_t)((me > ms && (me - ms) <= 255) ? (me - ms) : 0);
 }
 
+static void build_snippet_from_extracted(const NiroExtractedChar *chars, size_t total_len,
+                                         size_t match_idx, size_t match_len, SearchSnippet *out) {
+    build_snippet_generic(chars, sizeof(NiroExtractedChar),
+                          offsetof(NiroExtractedChar, orig_cp),
+                          offsetof(NiroExtractedChar, norm_cp),
+                          total_len, match_idx, match_len, out);
+}
+
 static void build_snippet(const PdfSearchTextBuf *buf, size_t match_idx, size_t match_len, SearchSnippet *out) {
-    memset(out, 0, sizeof(*out));
-    if (!buf || !buf->chars || match_idx >= buf->len) return;
-    const size_t cap = 64, max_chars = cap - 2;
-    size_t start = (match_idx > 18) ? (match_idx - 18) : 0;
-    size_t match_end = match_idx + match_len;
-    if (match_end > buf->len) match_end = buf->len;
-    size_t len = 0;
-    if (start > 0) out->text[len++] = L'\x2026';
-    for (size_t k = start; k < match_idx && len < 22; k++) {
-        uint32_t cp = buf->chars[k].orig_cp ? buf->chars[k].orig_cp : buf->chars[k].norm_cp;
-        append_cp_utf16(out->text, cap - 1, &len, cp);
-    }
-    size_t ms = len;
-    for (size_t k = match_idx; k < match_end && len < max_chars; k++) {
-        uint32_t cp = buf->chars[k].orig_cp ? buf->chars[k].orig_cp : buf->chars[k].norm_cp;
-        append_cp_utf16(out->text, cap - 1, &len, cp);
-    }
-    size_t me = len;
-    size_t k = match_end;
-    while (k < buf->len && len < max_chars) {
-        uint32_t cp = buf->chars[k].orig_cp ? buf->chars[k].orig_cp : buf->chars[k].norm_cp;
-        size_t before = len;
-        append_cp_utf16(out->text, cap - 1, &len, cp);
-        if (len == before) break;
-        k++;
-    }
-    if (k < buf->len && len + 1 < cap) out->text[len++] = L'\x2026';
-    out->text[len] = L'\0';
-    out->match_start = (uint8_t)(ms <= 255 ? ms : 255);
-    out->match_len = (uint8_t)((me > ms && (me - ms) <= 255) ? (me - ms) : 0);
+    if (!buf) { memset(out, 0, sizeof(*out)); return; }
+    build_snippet_generic(buf->chars, sizeof(PdfPageChar),
+                          offsetof(PdfPageChar, orig_cp),
+                          offsetof(PdfPageChar, norm_cp),
+                          buf->len, match_idx, match_len, out);
 }
 
 static void push_match(SearchClient *sc, SearchMatch m, const SearchSnippet *snip, bool *notified_first, DWORD *last_notify_tick, int32_t page_done) {
