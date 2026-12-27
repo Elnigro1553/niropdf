@@ -448,22 +448,86 @@ static void draw_thick_segment(NrCtx *ctx, float x0, float y0, float x1, float y
     if (by1 > gs->clip_y1) by1 = gs->clip_y1;
     if (bx0 >= bx1 || by0 >= by1) return;
 
-    float inv_len2 = 1.0f / (len * len);
+    float inv_len = 1.0f / len;
+    float ux = dx * inv_len, uy = dy * inv_len;
+    float nx = -uy, ny = ux;
     for (int y = by0; y < by1; y++) {
         float py = (float)y + 0.5f;
         for (int x = bx0; x < bx1; x++) {
             float px = (float)x + 0.5f;
-            float t = ((px - x0) * dx + (py - y0) * dy) * inv_len2;
-            if (gs->line_cap == 0 && (t < 0.0f || t > 1.0f)) continue; /* butt cap */
-            if (t < 0.0f) t = 0.0f; else if (t > 1.0f) t = 1.0f;
-            float cx = x0 + t * dx, cy = y0 + t * dy;
-            float d = sqrtf((px - cx) * (px - cx) + (py - cy) * (py - cy));
+            float along = (px - x0) * ux + (py - y0) * uy;
+            float d = 0.0f;
+            if (gs->line_cap == 0) { /* butt */
+                if (along < 0.0f || along > len) continue;
+                d = fabsf((px - x0) * nx + (py - y0) * ny);
+            } else if (gs->line_cap == 2) { /* square cap extends half-width at both ends */
+                if (along < -r || along > len + r) continue;
+                d = fabsf((px - x0) * nx + (py - y0) * ny);
+            } else { /* round cap */
+                float cl = along < 0.0f ? 0.0f : (along > len ? len : along);
+                float cx = x0 + ux * cl, cy = y0 + uy * cl;
+                d = sqrtf((px - cx) * (px - cx) + (py - cy) * (py - cy));
+            }
             if (d <= r + 0.5f) {
                 float cov = r + 0.5f - d;
                 if (cov > 1.0f) cov = 1.0f;
                 uint32_t ca = (uint32_t)lroundf(cov * 255.0f);
                 uint8_t a = (uint8_t)((ca * (uint32_t)gs->stroke_alpha + 127u) / 255u);
                 nr_blend_px_clipped(ctx, x, y, col.r, col.g, col.b, a, 255);
+            }
+        }
+    }
+}
+
+static void draw_line_join(NrCtx *ctx, NrPt prev, NrPt cur, NrPt next, float lw, NrColor col) {
+    NrGState *gs = &ctx->gs[ctx->gs_top];
+    if (gs->line_cap == 1 && gs->line_join == 1) return; /* round cap already covers round join */
+    float dx1 = cur.x - prev.x, dy1 = cur.y - prev.y;
+    float dx2 = next.x - cur.x, dy2 = next.y - cur.y;
+    float l1 = sqrtf(dx1 * dx1 + dy1 * dy1), l2 = sqrtf(dx2 * dx2 + dy2 * dy2);
+    if (l1 < 0.1f || l2 < 0.1f) return;
+    float ux1 = dx1 / l1, uy1 = dy1 / l1, ux2 = dx2 / l2, uy2 = dy2 / l2;
+    float cross = ux1 * uy2 - uy1 * ux2;
+    if (fabsf(cross) < 0.01f) return;
+    float r = fmaxf(0.5f, lw * 0.5f);
+    float sgn = (cross > 0.0f) ? -1.0f : 1.0f;
+    float n1x = -uy1 * sgn, n1y = ux1 * sgn;
+    float n2x = -uy2 * sgn, n2y = ux2 * sgn;
+    float p1x = cur.x + n1x * r, p1y = cur.y + n1y * r;
+    float p2x = cur.x + n2x * r, p2y = cur.y + n2y * r;
+    /* Fill bevel triangle (cur, p1, p2) or miter quad if within miter_limit */
+    float mx = p1x, my = p1y;
+    bool use_miter = false;
+    if (gs->line_join == 0) {
+        float denom = ux1 * uy2 - uy1 * ux2;
+        if (fabsf(denom) > 1e-4f) {
+            float t = ((p2x - p1x) * uy2 - (p2y - p1y) * ux2) / denom;
+            mx = p1x + ux1 * t; my = p1y + uy1 * t;
+            float mdist = sqrtf((mx - cur.x) * (mx - cur.x) + (my - cur.y) * (my - cur.y));
+            float limit = gs->miter_limit > 0.0f ? gs->miter_limit : 10.0f;
+            if (mdist <= r * limit) use_miter = true;
+        }
+    }
+    int bx0 = (int)floorf(fminf(fminf(cur.x, p1x), fminf(p2x, use_miter ? mx : cur.x)) - 1.0f);
+    int bx1 = (int)ceilf (fmaxf(fmaxf(cur.x, p1x), fmaxf(p2x, use_miter ? mx : cur.x)) + 1.0f);
+    int by0 = (int)floorf(fminf(fminf(cur.y, p1y), fminf(p2y, use_miter ? my : cur.y)) - 1.0f);
+    int by1 = (int)ceilf (fmaxf(fmaxf(cur.y, p1y), fmaxf(p2y, use_miter ? my : cur.y)) + 1.0f);
+    if (bx0 < gs->clip_x0) bx0 = gs->clip_x0; if (bx1 > gs->clip_x1) bx1 = gs->clip_x1;
+    if (by0 < gs->clip_y0) by0 = gs->clip_y0; if (by1 > gs->clip_y1) by1 = gs->clip_y1;
+    NrPt poly[4] = { cur, { p1x, p1y }, use_miter ? (NrPt){ mx, my } : (NrPt){ p2x, p2y }, { p2x, p2y } };
+    int nv = use_miter ? 4 : 3;
+    for (int y = by0; y < by1; y++) {
+        float py = (float)y + 0.5f;
+        for (int x = bx0; x < bx1; x++) {
+            float px = (float)x + 0.5f;
+            int pos = 0, neg = 0;
+            for (int k = 0; k < nv; k++) {
+                NrPt a = poly[k], b = poly[(k + 1) % nv];
+                float c = (b.x - a.x) * (py - a.y) - (b.y - a.y) * (px - a.x);
+                if (c >= 0.0f) pos++; if (c <= 0.0f) neg++;
+            }
+            if (pos == nv || neg == nv) {
+                nr_blend_px_clipped(ctx, x, y, col.r, col.g, col.b, gs->stroke_alpha, 255);
             }
         }
     }
@@ -501,6 +565,10 @@ void nr_stroke_current_path(NrCtx *ctx) {
             if (ctx->dry_run) { nr_expand_ink(ctx, a.x, a.y, b.x, b.y); continue; }
             if (total_dash <= 0.5f) {
                 draw_thick_segment(ctx, a.x, a.y, b.x, b.y, lw, gs->stroke);
+                if (lw >= 2.0f && (sp.closed || k + 1 < segs)) {
+                    NrPt c = ctx->path_pts[sp.start + ((k + 2) % sp.count)];
+                    draw_line_join(ctx, a, b, c, lw, gs->stroke);
+                }
             } else {
                 float dx = b.x - a.x, dy = b.y - a.y;
                 float slen = sqrtf(dx * dx + dy * dy);
@@ -569,9 +637,10 @@ static void render_glyph_code(NrCtx *ctx, uint32_t code, bool is_space_code) {
     if (trm.f + max_dim < (double)gs->clip_y0 || trm.f - max_dim > (double)gs->clip_y1) return;
     if (trm.e + max_dim < (double)gs->clip_x0 || trm.e - max_dim > (double)gs->clip_x1) return;
 
-    /* Normalize scale into 26.6 char size and rotation/skew into FT_Matrix */
+    /* Normalize scale into 26.6 char size and rotation/skew into FT_Matrix (raised cap 1024 px) */
     double base_px = sx > sy ? sx : sy;
-    if (base_px > 512.0) { ctx->bail = true; return; }
+    if (base_px > 2048.0) { ctx->bail = true; return; }
+    if (base_px > 1024.0) base_px = 1024.0;
     if (FT_Set_Pixel_Sizes(face, 0, (FT_UInt)lround(base_px)) != 0) return;
 
     double inv_b = 1.0 / base_px;

@@ -555,6 +555,37 @@ bool niro_core_decompress_stream_z(
                 parse_decode_parms(dict, &pred, &cols, &colors, &bpc);
                 ok = niro_stream_apply_predictor(&step, pred, cols, colors, bpc);
             }
+        } else if (strcmp(filters[i], "LZWDecode") == 0 || strcmp(filters[i], "LZW") == 0) {
+            int ec = 1;
+            NiroSpan dpv = {0}, ecv = {0}; int64_t tmp_i = 1;
+            if (niro_pdf_dict_get(dict, "DecodeParms", &dpv) && niro_pdf_dict_get(dpv, "EarlyChange", &ecv) &&
+                niro_pdf_parse_int(ecv, &tmp_i, NULL)) ec = (int)tmp_i;
+            ok = niro_stream_decode_lzw(src, slen, &step, ec);
+            if (ok) {
+                int pred = 1, cols = 1, colors = 1, bpc = 8;
+                parse_decode_parms(dict, &pred, &cols, &colors, &bpc);
+                ok = niro_stream_apply_predictor(&step, pred, cols, colors, bpc);
+            }
+        } else if (strcmp(filters[i], "CCITTFaxDecode") == 0 || strcmp(filters[i], "CCF") == 0) {
+            int64_t k_val = 0, cols = 1728, rows = 0, bi1 = 0;
+            NiroSpan dpv = {0}, dv = {0};
+            if (niro_pdf_dict_get(dict, "DecodeParms", &dpv)) {
+                if (niro_pdf_dict_get(dpv, "K", &dv)) niro_pdf_parse_int(dv, &k_val, NULL);
+                if (niro_pdf_dict_get(dpv, "Columns", &dv)) niro_pdf_parse_int(dv, &cols, NULL);
+                if (niro_pdf_dict_get(dpv, "Rows", &dv)) niro_pdf_parse_int(dv, &rows, NULL);
+                if (niro_pdf_dict_get(dpv, "BlackIs1", &dv)) {
+                    dv = niro_pdf_skip_ws(dv);
+                    if (dv.len >= 4 && memcmp(dv.ptr, "true", 4) == 0) bi1 = 1;
+                }
+            }
+            if (cols <= 0 && niro_pdf_dict_get(dict, "Width", &dv)) niro_pdf_parse_int(dv, &cols, NULL);
+            if (rows <= 0 && niro_pdf_dict_get(dict, "Height", &dv)) niro_pdf_parse_int(dv, &rows, NULL);
+            if (k_val == -1 && cols > 0 && rows > 0) {
+                /* Wait: pass black_is_1=true so decoder returns 1=black; image blit respects BlackIs1/Decode! */
+                ok = niro_stream_decode_ccitt_g4(src, slen, (int)cols, (int)rows, bi1 != 0, &step);
+            } else {
+                ok = false;
+            }
         } else if (strcmp(filters[i], "ASCIIHexDecode") == 0 || strcmp(filters[i], "AHx") == 0) {
             ok = niro_stream_decode_ascii_hex(src, slen, &step);
         } else if (strcmp(filters[i], "ASCII85Decode") == 0 || strcmp(filters[i], "A85") == 0) {

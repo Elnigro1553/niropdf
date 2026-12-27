@@ -177,6 +177,18 @@ static void exec_stream(NrCtx *ctx, const uint8_t *data, size_t len, const NrRes
                     gs->fill.b = (uint8_t)lround(fmax(0.0, fmin(1.0, args[argc-1].num)) * 255.0);
                 }
             } else if (argc > 0 && args[argc-1].kind == 1) { ctx->bail = true; break; }
+        } else if ((olen == 2 && os[0] == 'S' && os[1] == 'C') || (olen == 3 && os[0] == 'S' && os[1] == 'C' && os[2] == 'N')) {
+            if (argc == 1 && args[0].kind == 0) {
+                uint8_t v = (uint8_t)lround(fmax(0.0, fmin(1.0, args[0].num)) * 255.0);
+                gs->stroke = (NrColor){ v, v, v };
+            } else if (argc >= 3 && args[argc-1].kind == 0) {
+                if (argc >= 4) gs->stroke = nr_cmyk_to_rgb(args[argc-4].num, args[argc-3].num, args[argc-2].num, args[argc-1].num);
+                else {
+                    gs->stroke.r = (uint8_t)lround(fmax(0.0, fmin(1.0, args[argc-3].num)) * 255.0);
+                    gs->stroke.g = (uint8_t)lround(fmax(0.0, fmin(1.0, args[argc-2].num)) * 255.0);
+                    gs->stroke.b = (uint8_t)lround(fmax(0.0, fmin(1.0, args[argc-1].num)) * 255.0);
+                }
+            } else if (argc > 0 && args[argc-1].kind == 1) { ctx->bail = true; break; }
         } else if (olen == 2 && os[0] == 'r' && os[1] == 'e' && argc >= 4) {
             double rx = args[argc-4].num, ry = args[argc-3].num, rw = args[argc-2].num, rh = args[argc-1].num;
             nr_path_moveto(ctx, rx, ry);
@@ -331,6 +343,28 @@ static void exec_stream(NrCtx *ctx, const uint8_t *data, size_t len, const NrRes
                                     if (k == 6) {
                                         NrMat fm = { m[0], m[1], m[2], m[3], m[4], m[5] };
                                         ctx->gs[ctx->gs_top].ctm = nr_mul(fm, ctx->gs[ctx->gs_top].ctm);
+                                    }
+                                }
+                                /* Clip Form XObject to its /BBox per PDF 1.7 §8.10.2 */
+                                NiroSpan bbv = {0};
+                                if (!ctx->dry_run && niro_pdf_dict_get(dict, "BBox", &bbv)) {
+                                    double bb[4] = {0};
+                                    if (nr_parse_num_array(ctx->doc, bbv, ctx->rs->ft_heap, bb, 4) == 4 &&
+                                        bb[2] > bb[0] && bb[3] > bb[1]) {
+                                        NrGState *fgs = &ctx->gs[ctx->gs_top];
+                                        double tx0, ty0, tx1, ty1, tx2, ty2, tx3, ty3;
+                                        nr_pt(fgs->ctm, bb[0], bb[1], &tx0, &ty0);
+                                        nr_pt(fgs->ctm, bb[2], bb[1], &tx1, &ty1);
+                                        nr_pt(fgs->ctm, bb[2], bb[3], &tx2, &ty2);
+                                        nr_pt(fgs->ctm, bb[0], bb[3], &tx3, &ty3);
+                                        int cx0 = (int)floor(fmin(fmin(tx0, tx1), fmin(tx2, tx3)));
+                                        int cy0 = (int)floor(fmin(fmin(ty0, ty1), fmin(ty2, ty3)));
+                                        int cx1 = (int)ceil (fmax(fmax(tx0, tx1), fmax(tx2, tx3)));
+                                        int cy1 = (int)ceil (fmax(fmax(ty0, ty1), fmax(ty2, ty3)));
+                                        if (cx0 > fgs->clip_x0) fgs->clip_x0 = cx0;
+                                        if (cy0 > fgs->clip_y0) fgs->clip_y0 = cy0;
+                                        if (cx1 < fgs->clip_x1) fgs->clip_x1 = cx1;
+                                        if (cy1 < fgs->clip_y1) fgs->clip_y1 = cy1;
                                     }
                                 }
                                 NrResMap f_res = *res;

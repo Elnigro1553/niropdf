@@ -220,11 +220,19 @@ static bool draw_image_dict_raw(NrCtx *ctx, NiroSpan dict, NiroSpan raw) {
           niro_pdf_parse_int(v, &ih, NULL) && ih > 0 && ih <= 8192)) goto done;
     if (niro_pdf_dict_get(dict, "BitsPerComponent", &v) || niro_pdf_dict_get(dict, "BPC", &v))
         niro_pdf_parse_int(v, &bpc, NULL);
+    bool is_stencil = false;
+    bool invert_mask = false;
     if (niro_pdf_dict_get(dict, "Mask", &v)) goto done;
     if (niro_pdf_dict_get(dict, "ImageMask", &v) || niro_pdf_dict_get(dict, "IM", &v)) {
         v = niro_pdf_skip_ws(v);
-        if (v.len >= 4 && memcmp(v.ptr, "true", 4) == 0) goto done;
-        /* /ImageMask false is a normal image — continue */
+        if (v.len >= 4 && memcmp(v.ptr, "true", 4) == 0) {
+            is_stencil = true;
+            NiroSpan decv = {0};
+            if (niro_pdf_dict_get(dict, "Decode", &decv) || niro_pdf_dict_get(dict, "D", &decv)) {
+                double dm[2] = {0, 1};
+                if (nr_parse_num_array(ctx->doc, decv, heap, dm, 2) >= 2 && dm[0] > dm[1]) invert_mask = true;
+            }
+        }
     }
 
     NrGState *gs = &ctx->gs[ctx->gs_top];
@@ -279,28 +287,99 @@ static bool draw_image_dict_raw(NrCtx *ctx, NiroSpan dict, NiroSpan raw) {
     bool is_indexed = false;
     const uint8_t *rgb = NULL;
     bool is_photo = false;
+    NiroBuf unpack_buf = {0};
+    niro_buf_init_heap(&unpack_buf, heap);
 
-    if (has_filter && (strcmp(fname, "DCTDecode") == 0 || strcmp(fname, "DCT") == 0)) {
+    if (has_filter && (strcmp(fname, "DCTDecode") == 0 || strcmp(fname, "DCT") == 0) && !is_stencil) {
         jpeg_rgb = decode_jpeg_buf(raw, false, &iw, &ih, &comp);
         if (!jpeg_rgb) goto done;
         rgb = jpeg_rgb;
         is_photo = (comp >= 3);
-    } else if (bpc == 8 && (!has_filter || strcmp(fname, "FlateDecode") == 0 || strcmp(fname, "Fl") == 0)) {
-        NiroSpan cs_v = {0};
-        if (niro_pdf_dict_get(dict, "ColorSpace", &cs_v) || niro_pdf_dict_get(dict, "CS", &cs_v)) {
-            if (!resolve_cs_comp(ctx->doc, cs_v, heap, ctx->rs->ic, &comp, &is_indexed, &base_comp, &hival, &pal_buf))
-                goto done;
+    } else if ((!has_filter ||
+                strcmp(fname, "FlateDecode") == 0 || strcmp(fname, "Fl") == 0 ||
+                strcmp(fname, "LZWDecode") == 0 || strcmp(fname, "LZW") == 0 ||
+                strcmp(fname, "CCITTFaxDecode") == 0 || strcmp(fname, "CCF") == 0 ||
+                strcmp(fname, "ASCIIHexDecode") == 0 || strcmp(fname, "AHx") == 0 ||
+                strcmp(fname, "ASCII85Decode") == 0 || strcmp(fname, "A85") == 0) &&
+               (bpc == 1 || bpc == 2 || bpc == 4 || bpc == 8)) {
+        if (is_stencil) {
+            bpc = 1; comp = 1;
+        } else {
+            NiroSpan cs_v = {0};
+            if (niro_pdf_dict_get(dict, "ColorSpace", &cs_v) || niro_pdf_dict_get(dict, "CS", &cs_v)) {
+                if (!resolve_cs_comp(ctx->doc, cs_v, heap, ctx->rs->ic, &comp, &is_indexed, &base_comp, &hival, &pal_buf))
+                    goto done;
+            }
         }
-        if (!niro_core_decompress_stream_z(ctx->doc, dict, raw, &dec, ctx->rs->ic) ||
-            dec.len < (size_t)iw * (size_t)ih * (size_t)comp) goto done;
-        rgb = dec.data;
-        is_photo = ((is_indexed ? base_comp : comp) >= 3 && iw >= 64 && ih >= 64);
+        if (!niro_core_decompress_stream_z(ctx->doc, dict, raw, &dec, ctx->rs->ic)) goto done;
+
+        if (bpc == 8) {
+            if (dec.len < (size_t)iw * (size_t)ih * (size_t)comp) goto done;
+            rgb = dec.data;
+            is_photo = ((is_indexed ? base_comp : comp) >= 3 && iw >= 64 && ih >= 64);
+        } else {
+            /* Unpack 1/2/4-bit packed rows into 8-bit samples */
+            int samples_per_row = (int)iw * comp;
+            size_t row_bytes = (size_t)(((int64_t)samples_per_row * bpc + 7) / 8);
+            if (dec.len < row_bytes * (size_t)ih) goto done;
+            size_t out_sz = (size_t)iw * (size_t)ih * (size_t)comp;
+            if (!niro_buf_reserve(&unpack_buf, out_sz)) goto done;
+            int mask = (1 << (int)bpc) - 1;
+            int scale_up = (is_indexed || is_stencil) ? 1 : (255 / mask);
+            for (int64_t r = 0; r < ih; r++) {
+                const uint8_t *srow = dec.data + (size_t)r * row_bytes;
+                uint8_t *drow = unpack_buf.data + (size_t)r * (size_t)samples_per_row;
+                for (int s = 0; s < samples_per_row; s++) {
+                    int bit_off = s * (int)bpc;
+                    int byte_i = bit_off >> 3;
+                    int shift = 8 - (int)bpc - (bit_off & 7);
+                    int val = (srow[byte_i] >> shift) & mask;
+                    drow[s] = (uint8_t)(val * scale_up);
+                }
+            }
+            unpack_buf.len = out_sz;
+            if (is_stencil) {
+                /* Render 1-bit stencil directly with current fill color & alpha */
+                double det = gs->ctm.a * gs->ctm.d - gs->ctm.b * gs->ctm.c;
+                if (fabs(det) > 1e-8) {
+                    double p0x, p0y, p1x, p1y, p2x, p2y, p3x, p3y;
+                    nr_pt(gs->ctm, 0, 0, &p0x, &p0y); nr_pt(gs->ctm, 1, 0, &p1x, &p1y);
+                    nr_pt(gs->ctm, 0, 1, &p2x, &p2y); nr_pt(gs->ctm, 1, 1, &p3x, &p3y);
+                    int x0 = (int)floor(fmin(fmin(p0x, p1x), fmin(p2x, p3x)));
+                    int x1 = (int)ceil (fmax(fmax(p0x, p1x), fmax(p2x, p3x)));
+                    int y0 = (int)floor(fmin(fmin(p0y, p1y), fmin(p2y, p3y)));
+                    int y1 = (int)ceil (fmax(fmax(p0y, p1y), fmax(p2y, p3y)));
+                    if (x0 < gs->clip_x0) x0 = gs->clip_x0; if (x1 > gs->clip_x1) x1 = gs->clip_x1;
+                    if (y0 < gs->clip_y0) y0 = gs->clip_y0; if (y1 > gs->clip_y1) y1 = gs->clip_y1;
+                    double inv_det = 1.0 / det;
+                    for (int y = y0; y < y1; y++) {
+                        double py = (double)y + 0.5 - gs->ctm.f;
+                        for (int x = x0; x < x1; x++) {
+                            double px = (double)x + 0.5 - gs->ctm.e;
+                            double u = (px * gs->ctm.d - py * gs->ctm.c) * inv_det;
+                            double vv = (py * gs->ctm.a - px * gs->ctm.b) * inv_det;
+                            if (u < 0.0 || u >= 1.0 || vv < 0.0 || vv >= 1.0) continue;
+                            int sx = (int)(u * (double)iw); if (sx >= iw) sx = (int)iw - 1;
+                            int sy = (int)((1.0 - vv) * (double)ih); if (sy >= ih) sy = (int)ih - 1; if (sy < 0) sy = 0;
+                            uint8_t bit = unpack_buf.data[(size_t)sy * (size_t)iw + (size_t)sx];
+                            bool paint = invert_mask ? (bit != 0) : (bit == 0);
+                            if (paint) nr_blend_px_clipped(ctx, x, y, gs->fill.r, gs->fill.g, gs->fill.b, gs->fill_alpha, 255);
+                        }
+                    }
+                }
+                ok = true;
+                niro_buf_free(&unpack_buf);
+                goto done;
+            }
+            rgb = unpack_buf.data;
+        }
     } else {
         goto done;
     }
 
     ok = blit_image_data(ctx, iw, ih, comp, rgb, is_indexed, base_comp, hival, pal_buf.data,
                          sm_buf, sm_w, sm_h, is_photo);
+    niro_buf_free(&unpack_buf);
 
 done:
     free(sm_jpeg);

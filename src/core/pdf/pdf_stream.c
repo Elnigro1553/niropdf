@@ -234,3 +234,83 @@ bool niro_stream_decode_ascii85(const uint8_t *src, size_t len, NiroBuf *out) {
     return true;
 }
 
+/* PDF 1.7 §7.4.4 LZWDecode (9..12-bit variable-width MSB-first codes, bounded 64 MB cap) */
+bool niro_stream_decode_lzw(const uint8_t *src, size_t len, NiroBuf *out, int early_change) {
+    if (!src || len == 0 || !out) return false;
+    niro_buf_reset(out);
+    if (!niro_buf_reserve(out, len < 1024 ? 4096 : len * 2)) return false;
+
+    uint16_t prefix[4096];
+    uint8_t  suffix[4096];
+    uint8_t  stack[4096];
+    int next_code = 258;
+    int code_bits = 9;
+    int prev_code = -1;
+    uint8_t first_char = 0;
+
+    uint32_t bitbuf = 0;
+    int bits_in = 0;
+    size_t pos = 0;
+    const size_t max_out = 64u * 1024u * 1024u;
+    int ec = early_change ? 1 : 0;
+
+    for (;;) {
+        while (bits_in < code_bits) {
+            if (pos >= len) return (out->len > 0);
+            bitbuf = (bitbuf << 8) | src[pos++];
+            bits_in += 8;
+        }
+        bits_in -= code_bits;
+        int code = (int)((bitbuf >> bits_in) & ((1u << code_bits) - 1u));
+
+        if (code == 257) return true; /* EOD */
+        if (code == 256) {            /* Clear table */
+            next_code = 258;
+            code_bits = 9;
+            prev_code = -1;
+            continue;
+        }
+
+        int sp = 0;
+        int cur = code;
+        if (prev_code < 0) {
+            if (code >= 256) return false;
+            stack[sp++] = (uint8_t)code;
+            first_char = (uint8_t)code;
+            prev_code = code;
+        } else {
+            if (cur == next_code) {
+                stack[sp++] = first_char;
+                cur = prev_code;
+            } else if (cur > next_code) {
+                return false;
+            }
+            while (cur >= 256 && sp < 4095) {
+                stack[sp++] = suffix[cur];
+                cur = prefix[cur];
+            }
+            if (cur >= 256 || sp >= 4095) return false;
+            first_char = (uint8_t)cur;
+            stack[sp++] = first_char;
+
+            if (next_code < 4096) {
+                prefix[next_code] = (uint16_t)prev_code;
+                suffix[next_code] = first_char;
+                next_code++;
+                if (next_code == 512 - ec && code_bits < 10) code_bits = 10;
+                else if (next_code == 1024 - ec && code_bits < 11) code_bits = 11;
+                else if (next_code == 2048 - ec && code_bits < 12) code_bits = 12;
+            }
+            prev_code = code;
+        }
+
+        if (out->len + (size_t)sp > max_out) return false;
+        if (out->cap < out->len + (size_t)sp + 1) {
+            size_t nc = out->cap ? out->cap * 2 : 4096;
+            while (nc < out->len + (size_t)sp + 1) nc *= 2;
+            if (!niro_buf_reserve(out, nc)) return false;
+        }
+        while (sp > 0) out->data[out->len++] = stack[--sp];
+    }
+}
+

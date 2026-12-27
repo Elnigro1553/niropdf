@@ -85,6 +85,8 @@ bool niro_stream_inflate_z(const uint8_t *src, size_t src_len, NiroBuf *out, Nir
 bool niro_stream_apply_predictor(NiroBuf *buf, int predictor, int cols, int colors, int bpc);
 bool niro_stream_decode_ascii_hex(const uint8_t *src, size_t len, NiroBuf *out);
 bool niro_stream_decode_ascii85(const uint8_t *src, size_t len, NiroBuf *out);
+bool niro_stream_decode_lzw(const uint8_t *src, size_t len, NiroBuf *out, int early_change);
+bool niro_stream_decode_ccitt_g4(const uint8_t *src, size_t len, int cols, int rows, bool black_is_1, NiroBuf *out);
 
 bool niro_xref_find_startxref(const uint8_t *base, size_t size, uint64_t *out_off);
 bool niro_xref_parse_classic(NiroCoreDoc *doc, uint64_t offset, int depth);

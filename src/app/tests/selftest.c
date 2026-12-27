@@ -1181,6 +1181,201 @@ int run_selftest(void) {
         }
         ST_CHECK(ww_ok, "whole-word search rejects partial 'jes' and matches 'jesus'");
 
+        /* 18. Hito 2: /ImageMask true (1-bit stencil), /ImageMask false, 4-bit Flate, Form /BBox clip, Square cap J=2, SC */
+        {
+            /* 18a. /ImageMask true 2x1 stencil: bit 0=0 (paint green), bit 1=1 (leave white) */
+            wchar_t p_sm[MAX_PATH * 2]; swprintf(p_sm, MAX_PATH * 2, L"%s\\stencil.pdf", test_dir);
+            char buf[4096]; size_t pos = 0, offs[5];
+            pos += (size_t)snprintf(buf + pos, sizeof(buf) - pos, "%%PDF-1.4\n");
+            offs[0] = pos; pos += (size_t)snprintf(buf + pos, sizeof(buf) - pos, "1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n");
+            offs[1] = pos; pos += (size_t)snprintf(buf + pos, sizeof(buf) - pos, "2 0 obj\n<< /Type /Pages /Count 1 /Kids [ 3 0 R ] >>\nendobj\n");
+            offs[2] = pos; pos += (size_t)snprintf(buf + pos, sizeof(buf) - pos, "3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Resources << /XObject << /Im1 5 0 R >> >> /Contents 4 0 R >>\nendobj\n");
+            const char *scs = "q 0 1 0 rg 200 0 0 200 0 0 cm /Im1 Do Q";
+            offs[3] = pos; pos += (size_t)snprintf(buf + pos, sizeof(buf) - pos, "4 0 obj\n<< /Length %zu >>\nstream\n%s\nendstream\nendobj\n", strlen(scs), scs);
+            offs[4] = pos; pos += (size_t)snprintf(buf + pos, sizeof(buf) - pos, "5 0 obj\n<< /Type /XObject /Subtype /Image /Width 2 /Height 1 /ImageMask true /BitsPerComponent 1 /Length 1 >>\nstream\n");
+            buf[pos++] = 0x40; /* 01000000b => px0=0 (paint green), px1=1 (skip -> white) */
+            pos += (size_t)snprintf(buf + pos, sizeof(buf) - pos, "\nendstream\nendobj\n");
+            size_t xp = pos;
+            pos += (size_t)snprintf(buf + pos, sizeof(buf) - pos, "xref\n0 6\n0000000000 65535 f \n");
+            for (int i = 0; i < 5; i++) pos += (size_t)snprintf(buf + pos, sizeof(buf) - pos, "%010zu 00000 n \n", offs[i]);
+            pos += (size_t)snprintf(buf + pos, sizeof(buf) - pos, "trailer\n<< /Size 6 /Root 1 0 R >>\nstartxref\n%zu\n%%%%EOF\n", xp);
+            bool im_ok = false;
+            if (write_bytes_file(p_sm, buf, pos) && pdf_engine_open_ex(e2, p_sm, NULL, &pc, &pw, &ph, &npw, err, 256)) {
+                ViewportLayout svp; viewport_init(&svp, pc, pw, ph);
+                int px0 = 0, py0 = 0, ppw = 0, pph = 0;
+                pdf_engine_single_page_layout(&svp, 0, 260, 260, 1.0, 24.0, 0, 0, &px0, &py0, &ppw, &pph, NULL, NULL);
+                BITMAPINFO bmi; memset(&bmi, 0, sizeof(bmi));
+                bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER); bmi.bmiHeader.biWidth = 260; bmi.bmiHeader.biHeight = -260;
+                bmi.bmiHeader.biPlanes = 1; bmi.bmiHeader.biBitCount = 32; bmi.bmiHeader.biCompression = BI_RGB;
+                void *sbits = NULL; HDC ssdc = GetDC(NULL);
+                HBITMAP sbmp = CreateDIBSection(ssdc, &bmi, DIB_RGB_COLORS, &sbits, NULL, 0);
+                HDC smdc = CreateCompatibleDC(ssdc);
+                if (sbmp && sbits && smdc) {
+                    SelectObject(smdc, sbmp);
+                    pdf_engine_paint_single_page(e2, smdc, 0, 260, 260, &svp, 0, 0, 0, 1.0, THEME_LIGHT, NULL, 0, -1, NULL);
+                    const uint8_t *px = (const uint8_t *)sbits;
+                    const uint8_t *pl = px + ((py0 + 100) * 260 + (px0 + 50)) * 4;
+                    const uint8_t *pr = px + ((py0 + 100) * 260 + (px0 + 150)) * 4;
+                    PdfEngineStats st_im = {0}; pdf_engine_get_stats(e2, &st_im);
+                    im_ok = (st_im.fallback_pages_rendered == 0 && pl[1] > 235 && pl[2] < 20 && pr[2] > 240 && pr[1] > 240);
+                }
+                if (smdc) DeleteDC(smdc); if (sbmp) DeleteObject(sbmp);
+                ReleaseDC(NULL, ssdc); viewport_free(&svp); pdf_engine_close(e2);
+            }
+            ST_CHECK(im_ok, "native 1-bit /ImageMask true stencil renders without fallback");
+
+            /* 18b. 4-bit grayscale image + /ImageMask false */
+            wchar_t p_4b[MAX_PATH * 2]; swprintf(p_4b, MAX_PATH * 2, L"%s\\gray4.pdf", test_dir);
+            pos = 0;
+            pos += (size_t)snprintf(buf + pos, sizeof(buf) - pos, "%%PDF-1.4\n");
+            offs[0] = pos; pos += (size_t)snprintf(buf + pos, sizeof(buf) - pos, "1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n");
+            offs[1] = pos; pos += (size_t)snprintf(buf + pos, sizeof(buf) - pos, "2 0 obj\n<< /Type /Pages /Count 1 /Kids [ 3 0 R ] >>\nendobj\n");
+            offs[2] = pos; pos += (size_t)snprintf(buf + pos, sizeof(buf) - pos, "3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Resources << /XObject << /Im1 5 0 R >> >> /Contents 4 0 R >>\nendobj\n");
+            const char *g4cs = "q 200 0 0 200 0 0 cm /Im1 Do Q";
+            offs[3] = pos; pos += (size_t)snprintf(buf + pos, sizeof(buf) - pos, "4 0 obj\n<< /Length %zu >>\nstream\n%s\nendstream\nendobj\n", strlen(g4cs), g4cs);
+            offs[4] = pos; pos += (size_t)snprintf(buf + pos, sizeof(buf) - pos, "5 0 obj\n<< /Type /XObject /Subtype /Image /Width 2 /Height 1 /ImageMask false /ColorSpace /DeviceGray /BitsPerComponent 4 /Length 1 >>\nstream\n");
+            buf[pos++] = 0x0F; /* px0=0 (black), px1=15 (white) */
+            pos += (size_t)snprintf(buf + pos, sizeof(buf) - pos, "\nendstream\nendobj\n");
+            xp = pos;
+            pos += (size_t)snprintf(buf + pos, sizeof(buf) - pos, "xref\n0 6\n0000000000 65535 f \n");
+            for (int i = 0; i < 5; i++) pos += (size_t)snprintf(buf + pos, sizeof(buf) - pos, "%010zu 00000 n \n", offs[i]);
+            pos += (size_t)snprintf(buf + pos, sizeof(buf) - pos, "trailer\n<< /Size 6 /Root 1 0 R >>\nstartxref\n%zu\n%%%%EOF\n", xp);
+            bool g4_ok = false;
+            if (write_bytes_file(p_4b, buf, pos) && pdf_engine_open_ex(e2, p_4b, NULL, &pc, &pw, &ph, &npw, err, 256)) {
+                ViewportLayout svp; viewport_init(&svp, pc, pw, ph);
+                int px0 = 0, py0 = 0, ppw = 0, pph = 0;
+                pdf_engine_single_page_layout(&svp, 0, 260, 260, 1.0, 24.0, 0, 0, &px0, &py0, &ppw, &pph, NULL, NULL);
+                BITMAPINFO bmi; memset(&bmi, 0, sizeof(bmi));
+                bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER); bmi.bmiHeader.biWidth = 260; bmi.bmiHeader.biHeight = -260;
+                bmi.bmiHeader.biPlanes = 1; bmi.bmiHeader.biBitCount = 32; bmi.bmiHeader.biCompression = BI_RGB;
+                void *sbits = NULL; HDC ssdc = GetDC(NULL);
+                HBITMAP sbmp = CreateDIBSection(ssdc, &bmi, DIB_RGB_COLORS, &sbits, NULL, 0);
+                HDC smdc = CreateCompatibleDC(ssdc);
+                if (sbmp && sbits && smdc) {
+                    SelectObject(smdc, sbmp);
+                    pdf_engine_paint_single_page(e2, smdc, 0, 260, 260, &svp, 0, 0, 0, 1.0, THEME_LIGHT, NULL, 0, -1, NULL);
+                    const uint8_t *px = (const uint8_t *)sbits;
+                    const uint8_t *pl = px + ((py0 + 100) * 260 + (px0 + 50)) * 4;
+                    const uint8_t *pr = px + ((py0 + 100) * 260 + (px0 + 150)) * 4;
+                    PdfEngineStats st_g4 = {0}; pdf_engine_get_stats(e2, &st_g4);
+                    g4_ok = (st_g4.fallback_pages_rendered == 0 && pl[0] < 15 && pr[0] > 240);
+                }
+                if (smdc) DeleteDC(smdc); if (sbmp) DeleteObject(sbmp);
+                ReleaseDC(NULL, ssdc); viewport_free(&svp); pdf_engine_close(e2);
+            }
+            ST_CHECK(g4_ok, "4-bit DeviceGray image + /ImageMask false render without fallback");
+
+            /* 18c. Form /BBox clip + square cap (J=2) + miter join (j=0) */
+            wchar_t p_fb[MAX_PATH * 2]; swprintf(p_fb, MAX_PATH * 2, L"%s\\formbbox.pdf", test_dir);
+            const char *fcs = "1 0 0 rg 0 0 200 200 re f";
+            char fobj[256];
+            snprintf(fobj, sizeof(fobj), "<< /Type /XObject /Subtype /Form /BBox [0 0 100 100] /Length %zu >>\nstream\n%s\nendstream", strlen(fcs), fcs);
+            const char *pcs = "/Fm1 Do q 12 w 2 J 0 j 0 0 1 RG 130 100 m 170 100 l 170 140 l S Q";
+            char cobj[160]; snprintf(cobj, sizeof(cobj), "<< /Length %zu >>\nstream\n%s\nendstream", strlen(pcs), pcs);
+            const char *fobjs[5] = {
+                "<< /Type /Catalog /Pages 2 0 R >>",
+                "<< /Type /Pages /Count 1 /Kids [ 3 0 R ] >>",
+                "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Resources << /XObject << /Fm1 5 0 R >> >> /Contents 4 0 R >>",
+                cobj, fobj
+            };
+            bool fb_ok = false;
+            if (write_objs_pdf(p_fb, fobjs, 5) && pdf_engine_open_ex(e2, p_fb, NULL, &pc, &pw, &ph, &npw, err, 256)) {
+                ViewportLayout svp; viewport_init(&svp, pc, pw, ph);
+                int px0 = 0, py0 = 0, ppw = 0, pph = 0;
+                pdf_engine_single_page_layout(&svp, 0, 260, 260, 1.0, 24.0, 0, 0, &px0, &py0, &ppw, &pph, NULL, NULL);
+                BITMAPINFO bmi; memset(&bmi, 0, sizeof(bmi));
+                bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER); bmi.bmiHeader.biWidth = 260; bmi.bmiHeader.biHeight = -260;
+                bmi.bmiHeader.biPlanes = 1; bmi.bmiHeader.biBitCount = 32; bmi.bmiHeader.biCompression = BI_RGB;
+                void *sbits = NULL; HDC ssdc = GetDC(NULL);
+                HBITMAP sbmp = CreateDIBSection(ssdc, &bmi, DIB_RGB_COLORS, &sbits, NULL, 0);
+                HDC smdc = CreateCompatibleDC(ssdc);
+                if (sbmp && sbits && smdc) {
+                    SelectObject(smdc, sbmp);
+                    pdf_engine_paint_single_page(e2, smdc, 0, 260, 260, &svp, 0, 0, 0, 1.0, THEME_LIGHT, NULL, 0, -1, NULL);
+                    const uint8_t *px = (const uint8_t *)sbits;
+                    const uint8_t *p_in  = px + ((py0 + 150) * 260 + (px0 + 50)) * 4;
+                    const uint8_t *p_out = px + ((py0 + 50)  * 260 + (px0 + 50)) * 4;
+                    const uint8_t *p_cap = px + ((py0 + 100) * 260 + (px0 + 126)) * 4;
+                    PdfEngineStats st_fb = {0}; pdf_engine_get_stats(e2, &st_fb);
+                    fb_ok = (st_fb.fallback_pages_rendered == 0 && p_in[2] > 235 && p_out[2] > 240 && p_out[1] > 240 && p_cap[0] > 200);
+                }
+                if (smdc) DeleteDC(smdc); if (sbmp) DeleteObject(sbmp);
+                ReleaseDC(NULL, ssdc); viewport_free(&svp); pdf_engine_close(e2);
+            }
+            ST_CHECK(fb_ok, "Form XObject clips to /BBox & stroke square cap (J=2) / miter join (j=0)");
+
+            /* 18d. LZWDecode stream: clear(256)=100000000, 'A'(65)=001000001, 'B'(66)=001000010, EOD(257)=100000001 */
+            /* Packed 9-bit MSB-first: 10000000 0_0010000 01_001000 010_10000 0001_0000 = 80 10 48 50 10 */
+            wchar_t p_lzw[MAX_PATH * 2]; swprintf(p_lzw, MAX_PATH * 2, L"%s\\lzw.pdf", test_dir);
+            const unsigned char lzw_bytes[5] = { 0x80, 0x10, 0x48, 0x50, 0x10 };
+            pos = 0;
+            pos += (size_t)snprintf(buf + pos, sizeof(buf) - pos, "%%PDF-1.4\n");
+            offs[0] = pos; pos += (size_t)snprintf(buf + pos, sizeof(buf) - pos, "1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n");
+            offs[1] = pos; pos += (size_t)snprintf(buf + pos, sizeof(buf) - pos, "2 0 obj\n<< /Type /Pages /Count 1 /Kids [ 3 0 R ] >>\nendobj\n");
+            offs[2] = pos; pos += (size_t)snprintf(buf + pos, sizeof(buf) - pos, "3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] /Contents 4 0 R >>\nendobj\n");
+            offs[3] = pos; pos += (size_t)snprintf(buf + pos, sizeof(buf) - pos, "4 0 obj\n<< /Filter /LZWDecode /Length 5 >>\nstream\n");
+            memcpy(buf + pos, lzw_bytes, 5); pos += 5;
+            pos += (size_t)snprintf(buf + pos, sizeof(buf) - pos, "\nendstream\nendobj\n");
+            xp = pos;
+            pos += (size_t)snprintf(buf + pos, sizeof(buf) - pos, "xref\n0 5\n0000000000 65535 f \n");
+            for (int i = 0; i < 4; i++) pos += (size_t)snprintf(buf + pos, sizeof(buf) - pos, "%010zu 00000 n \n", offs[i]);
+            pos += (size_t)snprintf(buf + pos, sizeof(buf) - pos, "trailer\n<< /Size 5 /Root 1 0 R >>\nstartxref\n%zu\n%%%%EOF\n", xp);
+            bool lzw_ok = false;
+            if (write_bytes_file(p_lzw, buf, pos)) {
+                bool enc = false;
+                NiroCoreDoc *ld = niro_core_open(p_lzw, &enc);
+                if (ld) {
+                    NiroBuf lb = {0}, lt = {0}; bool unsup = false;
+                    lzw_ok = niro_core_get_page_contents(ld, 0, &lb, &lt, &unsup) && !unsup &&
+                             lb.len >= 2 && lb.data[0] == 'A' && lb.data[1] == 'B';
+                    niro_buf_free(&lb); niro_buf_free(&lt); niro_core_close(ld);
+                }
+            }
+            ST_CHECK(lzw_ok, "native LZWDecode stream decompresses cleanly");
+
+            /* 18e. CCITTFaxDecode Group 4 (K=-1): 8x1 row black (H 001 + white0 00110101 + black8 000101 -> 0x26A8?) */
+            /* 001 (H) + 00110101 (white run 0) + 000101 (black run 8) = 00100110 10100010 10000000 = 26 A2 80 */
+            wchar_t p_cc[MAX_PATH * 2]; swprintf(p_cc, MAX_PATH * 2, L"%s\\ccitt.pdf", test_dir);
+            const unsigned char cc_bytes[3] = { 0x26, 0xA2, 0x80 };
+            pos = 0;
+            pos += (size_t)snprintf(buf + pos, sizeof(buf) - pos, "%%PDF-1.4\n");
+            offs[0] = pos; pos += (size_t)snprintf(buf + pos, sizeof(buf) - pos, "1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n");
+            offs[1] = pos; pos += (size_t)snprintf(buf + pos, sizeof(buf) - pos, "2 0 obj\n<< /Type /Pages /Count 1 /Kids [ 3 0 R ] >>\nendobj\n");
+            offs[2] = pos; pos += (size_t)snprintf(buf + pos, sizeof(buf) - pos, "3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Resources << /XObject << /Im1 5 0 R >> >> /Contents 4 0 R >>\nendobj\n");
+            const char *cccs = "q 200 0 0 200 0 0 cm /Im1 Do Q";
+            offs[3] = pos; pos += (size_t)snprintf(buf + pos, sizeof(buf) - pos, "4 0 obj\n<< /Length %zu >>\nstream\n%s\nendstream\nendobj\n", strlen(cccs), cccs);
+            offs[4] = pos; pos += (size_t)snprintf(buf + pos, sizeof(buf) - pos, "5 0 obj\n<< /Type /XObject /Subtype /Image /Width 8 /Height 1 /ColorSpace /DeviceGray /BitsPerComponent 1 /Filter /CCITTFaxDecode /DecodeParms << /K -1 /Columns 8 /Rows 1 >> /Length 3 >>\nstream\n");
+            memcpy(buf + pos, cc_bytes, 3); pos += 3;
+            pos += (size_t)snprintf(buf + pos, sizeof(buf) - pos, "\nendstream\nendobj\n");
+            xp = pos;
+            pos += (size_t)snprintf(buf + pos, sizeof(buf) - pos, "xref\n0 6\n0000000000 65535 f \n");
+            for (int i = 0; i < 5; i++) pos += (size_t)snprintf(buf + pos, sizeof(buf) - pos, "%010zu 00000 n \n", offs[i]);
+            pos += (size_t)snprintf(buf + pos, sizeof(buf) - pos, "trailer\n<< /Size 6 /Root 1 0 R >>\nstartxref\n%zu\n%%%%EOF\n", xp);
+            bool cc_ok = false;
+            if (write_bytes_file(p_cc, buf, pos) && pdf_engine_open_ex(e2, p_cc, NULL, &pc, &pw, &ph, &npw, err, 256)) {
+                ViewportLayout svp; viewport_init(&svp, pc, pw, ph);
+                int px0 = 0, py0 = 0, ppw = 0, pph = 0;
+                pdf_engine_single_page_layout(&svp, 0, 260, 260, 1.0, 24.0, 0, 0, &px0, &py0, &ppw, &pph, NULL, NULL);
+                BITMAPINFO bmi; memset(&bmi, 0, sizeof(bmi));
+                bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER); bmi.bmiHeader.biWidth = 260; bmi.bmiHeader.biHeight = -260;
+                bmi.bmiHeader.biPlanes = 1; bmi.bmiHeader.biBitCount = 32; bmi.bmiHeader.biCompression = BI_RGB;
+                void *sbits = NULL; HDC ssdc = GetDC(NULL);
+                HBITMAP sbmp = CreateDIBSection(ssdc, &bmi, DIB_RGB_COLORS, &sbits, NULL, 0);
+                HDC smdc = CreateCompatibleDC(ssdc);
+                if (sbmp && sbits && smdc) {
+                    SelectObject(smdc, sbmp);
+                    pdf_engine_paint_single_page(e2, smdc, 0, 260, 260, &svp, 0, 0, 0, 1.0, THEME_LIGHT, NULL, 0, -1, NULL);
+                    const uint8_t *px = (const uint8_t *)sbits;
+                    const uint8_t *pcen = px + ((py0 + 100) * 260 + (px0 + 100)) * 4;
+                    PdfEngineStats st_cc = {0}; pdf_engine_get_stats(e2, &st_cc);
+                    cc_ok = (st_cc.fallback_pages_rendered == 0 && pcen[0] < 15 && pcen[2] < 15);
+                }
+                if (smdc) DeleteDC(smdc); if (sbmp) DeleteObject(sbmp);
+                ReleaseDC(NULL, ssdc); viewport_free(&svp); pdf_engine_close(e2);
+            }
+            ST_CHECK(cc_ok, "native CCITTFaxDecode Group 4 (K=-1) image renders without fallback");
+        }
+
         pdf_engine_destroy(e2);
     }
 
