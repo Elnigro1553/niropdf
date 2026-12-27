@@ -35,8 +35,12 @@ function Find-VcVars64 {
 
 $vcvars = Find-VcVars64
 New-Item -ItemType Directory -Path $objDir -Force | Out-Null
+Remove-Item "$objDir\*.obj" -Force -ErrorAction SilentlyContinue
 
-$cFiles = Get-ChildItem $srcDir -Filter "*.c" | Sort-Object Name | ForEach-Object { "`"$($_.FullName)`"" }
+$cFiles = Get-ChildItem $srcDir -Filter "*.c" |
+    Where-Object { $_.Name -ne "fallback_worker.c" } |
+    Sort-Object Name | ForEach-Object { "`"$($_.FullName)`"" }
+
 $rspPath = Join-Path $buildDir "asan.rsp"
 $lines = @(
     "/nologo",
@@ -44,7 +48,11 @@ $lines = @(
     "/MT", "/Od", "/Zi", "/fsanitize=address", "/MP",
     "/DNDEBUG", "/DWIN64", "/DUNICODE", "/D_UNICODE",
     "/I`"$srcDir`"",
-    "/I`"$muDir\include`"",
+    "/I`"$muDir\scripts\freetype`"",
+    "/I`"$muDir\scripts\libjpeg`"",
+    "/I`"$muDir\thirdparty\zlib`"",
+    "/I`"$muDir\thirdparty\freetype\include`"",
+    "/I`"$muDir\thirdparty\libjpeg`"",
     "/Fo`"$objDir\\`"",
     "/Fd`"$objDir\asan.pdb`"",
     "/c"
@@ -62,9 +70,7 @@ $linkLines = @(
     "/OUT:`"$asanExe`"",
     "`"$objDir\*.obj`"",
     "`"$resFile`"",
-    "`"$buildDir\libmupdf_stripped.lib`"",
-    "`"$buildDir\libthirdparty_stripped.lib`"",
-    "`"$buildDir\libresources_base14.lib`"",
+    "`"$buildDir\libnirocore_deps.lib`"",
     "kernel32.lib", "user32.lib", "gdi32.lib", "comdlg32.lib", "comctl32.lib",
     "shell32.lib", "advapi32.lib", "psapi.lib"
 )
@@ -84,41 +90,47 @@ if errorlevel 1 exit /b 1
 "@
 [System.IO.File]::WriteAllText($batPath, $bat, [System.Text.Encoding]::ASCII)
 
-Write-Host "=== Building AddressSanitizer test binary ==="
+Write-Host "=== Building AddressSanitizer test binary (NiroCore) ==="
 cmd.exe /c "`"$batPath`""
 if ($LASTEXITCODE -ne 0) {
     throw "ASAN build failed (exit $LASTEXITCODE)"
 }
 
 Write-Host "=== Running ASAN --selftest ==="
+$asanOut = Join-Path $buildDir "asan_selftest.txt"
 $asanRunBat = Join-Path $buildDir "run_asan.bat"
 $runBat = @"
 @echo off
 call "$vcvars" >nul
 if errorlevel 1 exit /b 1
-"$asanExe" --selftest
+"$asanExe" --selftest > "$asanOut" 2>&1
 exit /b %ERRORLEVEL%
 "@
 [System.IO.File]::WriteAllText($asanRunBat, $runBat, [System.Text.Encoding]::ASCII)
-cmd.exe /c "`"$asanRunBat`"" | Out-Host
+cmd.exe /c "`"$asanRunBat`""
 $asanExit = $LASTEXITCODE
-if (Test-Path $asanRunBat) { Remove-Item $asanRunBat -Force }
+if (Test-Path $asanOut) {
+    Get-Content $asanOut
+    Remove-Item $asanOut -Force -ErrorAction SilentlyContinue
+}
 if ($asanExit -ne 0) {
     throw "ASAN selftest FAILED (exit $asanExit)"
 }
 
 if (Test-Path $relExe) {
     Write-Host "=== Running Release --selftest ($relExe) ==="
-    & $relExe --selftest | Out-Host
-    $relExit = $LASTEXITCODE
-    if ($relExit -ne 0) {
-        throw "Release selftest FAILED (exit $relExit)"
+    $tmpOut = Join-Path $env:TEMP "niro_selftest_rel.txt"
+    $p = Start-Process -FilePath $relExe -ArgumentList "--selftest" -Wait -PassThru -RedirectStandardOutput $tmpOut
+    if (Test-Path $tmpOut) {
+        Get-Content $tmpOut
+        Remove-Item $tmpOut -Force -ErrorAction SilentlyContinue
+    }
+    if ($p.ExitCode -ne 0) {
+        throw "Release selftest FAILED (exit $($p.ExitCode))"
     }
 }
 
-# Clean temporary ASAN files
-@($objDir, $asanExe, (Join-Path $buildDir "niropdf_asan.pdb"), (Join-Path $buildDir "niropdf_asan.ilk"), $rspPath, $linkRsp, $batPath, $resFile) | ForEach-Object {
-    if (Test-Path $_) { Remove-Item $_ -Recurse -Force }
-}
-
+# Clean ASAN temporary artifacts
+Remove-Item $asanExe, $objDir, $rspPath, $linkRsp, $batPath, $asanRunBat, $resFile -Recurse -Force -ErrorAction SilentlyContinue
+Remove-Item (Join-Path $buildDir "niropdf_asan.ilk"), (Join-Path $buildDir "niropdf_asan.pdb") -Force -ErrorAction SilentlyContinue
 Write-Host "=== ALL SELF-TESTS PASSED (ASAN + RELEASE) ==="

@@ -5,6 +5,10 @@
 #include "storage.h"
 #include "i18n.h"
 #include "version.h"
+#include "niro_core.h"
+#include "niro_index.h"
+#include "niro_render.h"
+#include "fallback_client.h"
 
 static void st_log(HANDLE h_out, const char *fmt, ...) {
     char buf[512];
@@ -97,9 +101,17 @@ static void delete_dir_contents(const wchar_t *dir) {
     FindClose(h);
 }
 
-int run_selftest(void) {
-    AttachConsole(ATTACH_PARENT_PROCESS);
+static HANDLE get_cli_stdout(void) {
     HANDLE h_out = GetStdHandle(STD_OUTPUT_HANDLE);
+    if (!h_out || h_out == INVALID_HANDLE_VALUE) {
+        AttachConsole(ATTACH_PARENT_PROCESS);
+        h_out = GetStdHandle(STD_OUTPUT_HANDLE);
+    }
+    return h_out;
+}
+
+int run_selftest(void) {
+    HANDLE h_out = get_cli_stdout();
     int fails = 0;
 
 #define ST_CHECK(cond, msg) do { \
@@ -242,6 +254,10 @@ int run_selftest(void) {
     ST_CHECK(create_mini_spanish_pdf(p_valid), "generate synthetic 3-page Spanish PDF");
     bool opened = pdf_engine_open_ex(eng, p_valid, NULL, &pc, &pw, &ph, &npw, err, 256);
     ST_CHECK(opened && pc == 3 && fabsf(pw - 400.0f) < 1.0f && fabsf(ph - 800.0f) < 1.0f, "open valid 3-page PDF");
+    PdfEngineStats st_open = {0};
+    pdf_engine_get_stats(eng, &st_open);
+    ST_CHECK(opened && st_open.nirocore_active && !st_open.fallback_active && st_open.xref_count > 0,
+             "NiroCore opens normal PDF with zero MuPDF fallback");
 
     /* Render Light / Sepia / Dark + thumbnail */
     if (opened) {
@@ -280,6 +296,11 @@ int run_selftest(void) {
         ST_CHECK(pdf_engine_get_auto_crop(eng) == false && crop_w > 16.0f && crop_h > 16.0f &&
                  (crop_w < raw_w || crop_h < raw_h),
                  "auto-crop white margins shrinks effective page bounds");
+
+        PdfEngineStats st_ren = {0};
+        pdf_engine_get_stats(eng, &st_ren);
+        ST_CHECK(st_ren.nirocore_pages_rendered > 0 && st_ren.fallback_pages_rendered == 0 && !st_ren.fallback_active,
+                 "NiroRender handles single/two-page/continuous/auto-crop/thumbnails without fallback");
 
         DeleteObject(mbmp);
         DeleteDC(mdc);
@@ -322,7 +343,33 @@ int run_selftest(void) {
         free(copied);
     }
 
-    /* Encrypted AES-128 PDF password flow */
+    /* Trigram bloom filter index unit test */
+    {
+        NiroTrigramIndex tidx;
+        bool b_ok = niro_index_builder_init(&tidx, 3, 123456ULL);
+        const uint32_t p0_txt[] = { 'h','o','l','a',' ','j','e','s','u','s' };
+        const uint32_t p1_txt[] = { 's','e','g','u','n','d','a',' ','p','a','g' };
+        const uint32_t p2_txt[] = { 't','e','r','c','e','r','a',' ','l','i','m' };
+        const uint32_t q_hit[]  = { 'j','e','s','u','s' };
+        const uint32_t q_miss[] = { 'z','z','q','x','k' };
+        if (b_ok) {
+            niro_index_builder_add_page_norm(&tidx, 0, p0_txt, sizeof(p0_txt)/sizeof(p0_txt[0]));
+            niro_index_builder_add_page_norm(&tidx, 1, p1_txt, sizeof(p1_txt)/sizeof(p1_txt[0]));
+            niro_index_builder_add_page_norm(&tidx, 2, p2_txt, sizeof(p2_txt)/sizeof(p2_txt[0]));
+            b_ok = niro_index_builder_save(&tidx, p_valid);
+            niro_index_builder_free(&tidx);
+        }
+        NiroIndexView iv = {0};
+        bool v_ok = b_ok && niro_index_open_view(p_valid, 123456ULL, 3, &iv);
+        bool match_ok = v_ok &&
+                        niro_index_page_may_match(&iv, 0, q_hit, 5) &&
+                        !niro_index_page_may_match(&iv, 1, q_miss, 5) &&
+                        !niro_index_page_may_match(&iv, 2, q_miss, 5);
+        if (v_ok) niro_index_close_view(&iv);
+        ST_CHECK(match_ok, "niro_index trigram bloom save/reload/filter");
+    }
+
+    /* Encrypted AES-128 PDF password flow (via sandboxed niro_fallback.exe) */
     bool enc_created = pdf_engine_create_encrypted_test_pdf(p_valid, p_enc, "niro123");
     ST_CHECK(enc_created, "create AES-128 encrypted test PDF");
     if (enc_created) {
@@ -336,7 +383,16 @@ int run_selftest(void) {
 
         npw = false;
         bool r_ok = pdf_engine_open_ex(eng, p_enc, "niro123", &pc, &pw, &ph, &npw, err, 256);
-        ST_CHECK(r_ok && !npw && pc == 3, "encrypted PDF opens with valid password");
+        PdfEngineStats st_enc = {0};
+        pdf_engine_get_stats(eng, &st_enc);
+        st_log(h_out, "[INFO] fallback sandbox: active=%d low_integrity=%d job_sandbox=%d\n",
+               (int)st_enc.fallback_active, (int)st_enc.fallback_low_integrity, (int)st_enc.fallback_job_sandbox);
+        ST_CHECK(r_ok && !npw && pc == 3 && st_enc.fallback_active,
+                 "encrypted PDF opens with valid password inside fallback worker");
+        pdf_engine_close(eng);
+        PdfEngineStats st_closed = {0};
+        pdf_engine_get_stats(eng, &st_closed);
+        ST_CHECK(!st_closed.fallback_active, "fallback worker terminated on document close");
     }
 
     pdf_engine_destroy(eng);
@@ -395,8 +451,7 @@ int run_benchmark(const wchar_t *pdf_path, const wchar_t *query_w, const wchar_t
     if (out_path && *out_path) {
         h_file = CreateFileW(out_path, GENERIC_WRITE, FILE_SHARE_READ, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
     }
-    AttachConsole(ATTACH_PARENT_PROCESS);
-    HANDLE h_out = GetStdHandle(STD_OUTPUT_HANDLE);
+    HANDLE h_out = get_cli_stdout();
     char line[512];
     DWORD wr = 0;
 
@@ -493,6 +548,14 @@ int run_benchmark(const wchar_t *pdf_path, const wchar_t *query_w, const wchar_t
     size_t ws_idle = 0, priv_idle = 0;
     niro_get_process_memory_kb(&ws_idle, &priv_idle);
 
+    /* Remove cached trigram index before cold search so first run is genuinely cold */
+    const NiroCoreDoc *nc = pdf_engine_get_nirocore(eng);
+    if (nc) {
+        wchar_t idx_path[MAX_PATH * 2] = {0};
+        niro_index_path_for_doc(pdf_path, niro_core_file_size(nc), idx_path, MAX_PATH * 2);
+        if (idx_path[0]) DeleteFileW(idx_path);
+    }
+
     SearchClient *sc = search_client_create(NULL);
     search_client_start(sc, eng, query_w, 0, false);
 
@@ -510,6 +573,22 @@ int run_benchmark(const wchar_t *pdf_path, const wchar_t *query_w, const wchar_t
     double first_ms = search_client_first_match_ms(sc);
     double total_ms = search_client_total_ms(sc);
 
+    /* Warm indexed search with same query */
+    search_client_start(sc, eng, query_w, 0, false);
+    search_client_wait(sc);
+    int32_t warm_matches = search_client_match_count(sc);
+    double warm_first_ms = search_client_first_match_ms(sc);
+    double warm_total_ms = search_client_total_ms(sc);
+
+    /* Warm indexed search with a rare word */
+    search_client_start(sc, eng, L"melquisedec", 0, false);
+    search_client_wait(sc);
+    int32_t rare_matches = search_client_match_count(sc);
+    double rare_total_ms = search_client_total_ms(sc);
+
+    PdfEngineStats st_b = {0};
+    pdf_engine_get_stats(eng, &st_b);
+
     Sleep(200);
     pdf_engine_trim_memory(eng);
     size_t mu_after_live = 0, mu_after_peak = 0;
@@ -517,7 +596,10 @@ int run_benchmark(const wchar_t *pdf_path, const wchar_t *query_w, const wchar_t
     size_t ws_after = 0, priv_after = 0;
     niro_get_process_memory_kb(&ws_after, &priv_after);
 
-    BENCH_LOG("=== NIROPDF v%s NATIVE C BENCHMARK ===\n", NIRO_VERSION_STR_A);
+    BENCH_LOG("=== NIROPDF v%s NATIVE C BENCHMARK (LEVEL 5 NIROCORE) ===\n", NIRO_VERSION_STR_A);
+    BENCH_LOG("Engine stats:           nirocore=%d xref=%u (%.1f KB) nc_pages=%d fb_active=%d fb_pages=%d\n",
+              (int)st_b.nirocore_active, st_b.xref_count, st_b.xref_kb / 1.0,
+              st_b.nirocore_pages_rendered, (int)st_b.fallback_active, st_b.fallback_pages_rendered);
     BENCH_LOG("Pages:                  %d (p.1: %.0fx%.0f pt | p.2027: %.0fx%.0f pt)\n", page_count, p0w, p0h, p2027_w, p2027_h);
     BENCH_LOG("Open time:              %.2f ms\n", open_ms);
     BENCH_LOG("Outline load:           %.2f ms (%d nodes)\n", ol_ms, ol_nodes);
@@ -526,16 +608,18 @@ int run_benchmark(const wchar_t *pdf_path, const wchar_t *query_w, const wchar_t
     BENCH_LOG("Single p.%d (Sepia):   %.2f ms\n", deep_page + 1, sp_deep_s_ms);
     BENCH_LOG("Single p.%d (Dark):    %.2f ms\n", deep_page + 1, sp_deep_d_ms);
     BENCH_LOG("Continuous p.%d (L):   %.2f ms\n", deep_page + 1, ct_deep_l_ms);
-    BENCH_LOG("MuPDF heap after open:  Live %.2f MB | Peak %.2f MB\n", mu_open_live / 1024.0, mu_open_peak / 1024.0);
-    BENCH_LOG("MuPDF heap after trim:  Live %.2f MB | Peak %.2f MB\n", mu_idle_live / 1024.0, mu_idle_peak / 1024.0);
-    BENCH_LOG("MuPDF heap post-search: Live %.2f MB | Peak %.2f MB\n", mu_after_live / 1024.0, mu_after_peak / 1024.0);
+    BENCH_LOG("Fallback heap open:     Live %.2f MB | Peak %.2f MB\n", mu_open_live / 1024.0, mu_open_peak / 1024.0);
+    BENCH_LOG("Fallback heap trim:     Live %.2f MB | Peak %.2f MB\n", mu_idle_live / 1024.0, mu_idle_peak / 1024.0);
+    BENCH_LOG("Fallback heap search:   Live %.2f MB | Peak %.2f MB\n", mu_after_live / 1024.0, mu_after_peak / 1024.0);
     BENCH_LOG("Startup RAM:            WS %.2f MB | Private %.2f MB\n", ws0 / 1024.0, priv0 / 1024.0);
     BENCH_LOG("After Open+Outline RAM: WS %.2f MB | Private %.2f MB\n", ws_open / 1024.0, priv_open / 1024.0);
     BENCH_LOG("After Render p.1:       WS %.2f MB | Private %.2f MB\n", ws_p0 / 1024.0, priv_p0 / 1024.0);
     BENCH_LOG("Idle RAM (trimmed):     WS %.2f MB | Private %.2f MB\n", ws_idle / 1024.0, priv_idle / 1024.0);
-    BENCH_LOG("Search matches:         %d\n", matches);
-    BENCH_LOG("Search 1st match:       %.2f ms\n", first_ms);
-    BENCH_LOG("Search total time:      %.2f ms\n", total_ms);
+    BENCH_LOG("Search cold matches:    %d\n", matches);
+    BENCH_LOG("Search cold 1st match:  %.2f ms\n", first_ms);
+    BENCH_LOG("Search cold total:      %.2f ms\n", total_ms);
+    BENCH_LOG("Search warm matches:    %d (1st %.2f ms | total %.2f ms)\n", warm_matches, warm_first_ms, warm_total_ms);
+    BENCH_LOG("Search rare 'melquisedec': %d matches (total %.2f ms)\n", rare_matches, rare_total_ms);
     BENCH_LOG("TOTAL Peak (search):    WS %.2f MB | Private %.2f MB\n", peak_ui_ws / 1024.0, peak_ui_priv / 1024.0);
     BENCH_LOG("TOTAL After Search:     WS %.2f MB | Private %.2f MB\n", ws_after / 1024.0, priv_after / 1024.0);
     BENCH_LOG("Matches array RAM:      %.2f KB (%d x 20 bytes)\n", (matches * 20.0) / 1024.0, matches);
@@ -549,5 +633,76 @@ int run_benchmark(const wchar_t *pdf_path, const wchar_t *query_w, const wchar_t
     pdf_engine_destroy(eng);
     if (h_file != INVALID_HANDLE_VALUE) CloseHandle(h_file);
 #undef BENCH_LOG
+    return 0;
+}
+
+static bool save_bgra_bmp(const wchar_t *path_w, const uint8_t *bgra, int w, int h) {
+    if (!path_w || !bgra || w <= 0 || h <= 0) return false;
+    DWORD img_bytes = (DWORD)((size_t)w * (size_t)h * 4);
+    BITMAPFILEHEADER bfh;
+    BITMAPINFOHEADER bih;
+    memset(&bfh, 0, sizeof(bfh));
+    memset(&bih, 0, sizeof(bih));
+    bfh.bfType = 0x4D42;
+    bfh.bfOffBits = sizeof(bfh) + sizeof(bih);
+    bfh.bfSize = bfh.bfOffBits + img_bytes;
+    bih.biSize = sizeof(bih);
+    bih.biWidth = w;
+    bih.biHeight = -h; /* top-down */
+    bih.biPlanes = 1;
+    bih.biBitCount = 32;
+    bih.biCompression = BI_RGB;
+    HANDLE hf = CreateFileW(path_w, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+    if (hf == INVALID_HANDLE_VALUE) return false;
+    DWORD wr = 0;
+    BOOL ok = WriteFile(hf, &bfh, sizeof(bfh), &wr, NULL) &&
+              WriteFile(hf, &bih, sizeof(bih), &wr, NULL) &&
+              WriteFile(hf, bgra, img_bytes, &wr, NULL);
+    CloseHandle(hf);
+    return ok ? true : false;
+}
+
+int run_dump_bmp(const wchar_t *pdf_path, int32_t page_num_1based, const wchar_t *out_fast_bmp, const wchar_t *out_fb_bmp) {
+    HANDLE h_out = get_cli_stdout();
+    int32_t page_idx = page_num_1based > 0 ? page_num_1based - 1 : 0;
+    double ppp = (96.0 / 72.0) * 1.5;
+
+    bool is_enc = false;
+    NiroCoreDoc *nc = niro_core_open(pdf_path, &is_enc);
+    if (nc && !is_enc && page_idx < niro_core_page_count(nc)) {
+        float pw = 0, ph = 0;
+        niro_core_get_page_size(nc, page_idx, &pw, &ph);
+        int w = (int)ceil(pw * ppp);
+        int h = (int)ceil(ph * ppp);
+        if (w < 1) w = 1;
+        if (h < 1) h = 1;
+        uint8_t *buf = (uint8_t *)calloc((size_t)w * (size_t)h * 4, 1);
+        NiroRenderState *rs = niro_render_create();
+        NiroRectF dummy = {0};
+        NiroRenderStatus st = niro_render_page_to_bgra(rs, nc, page_idx, buf, w, h, 0, ppp, 0, 0, dummy, false, 0, h);
+        st_log(h_out, "dump-bmp fast p.%d: %dx%d status=%s\n",
+               page_idx + 1, w, h, st == NIRO_RENDER_OK ? "OK" : "NEEDS_FALLBACK");
+        if (buf) save_bgra_bmp(out_fast_bmp, buf, w, h);
+        niro_render_destroy(rs);
+        free(buf);
+    }
+    if (nc) niro_core_close(nc);
+
+    FallbackClient *fc = fallback_client_create();
+    if (fc) {
+        int32_t pc = 0; float pw = 0, ph = 0; bool npw = false;
+        if (fallback_client_open(fc, pdf_path, NULL, &pc, &pw, &ph, &npw) && page_idx < pc) {
+            float bx0 = 0, by0 = 0, bx1 = 0, by1 = 0;
+            fallback_client_get_page_bounds(fc, page_idx, false, &bx0, &by0, &bx1, &by1);
+            int w = (int)ceil((bx1 - bx0) * ppp);
+            int h = (int)ceil((by1 - by0) * ppp);
+            if (w < 1) w = 1;
+            if (h < 1) h = 1;
+            const uint8_t *fb_px = fallback_client_render_band(fc, page_idx, w, 0, h, 0, THEME_LIGHT, false, ppp, 0.0f, &bx0, &by0, &bx1, &by1);
+            st_log(h_out, "dump-bmp fallback p.%d: %dx%d ptr=%s\n", page_idx + 1, w, h, fb_px ? "OK" : "NULL");
+            if (fb_px) save_bgra_bmp(out_fb_bmp, fb_px, w, h);
+        }
+        fallback_client_destroy(fc);
+    }
     return 0;
 }

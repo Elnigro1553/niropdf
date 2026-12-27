@@ -1,4 +1,7 @@
 #include "search_ipc.h"
+#include "niro_core.h"
+#include "niro_search.h"
+#include "niro_index.h"
 
 struct SearchClient {
     HWND notify_hwnd;
@@ -17,6 +20,7 @@ struct SearchClient {
     volatile LONG running;
     volatile LONG cancel_flag;
     volatile LONG pages_done;
+    volatile LONG pages_skipped;
     double start_ms;
     double first_match_ms;
     double total_ms;
@@ -66,33 +70,59 @@ static void append_cp_utf16(wchar_t *dst, size_t cap, size_t *io_len, uint32_t c
     }
 }
 
+static void build_snippet_from_extracted(const NiroExtractedChar *chars, size_t total_len,
+                                         size_t match_idx, size_t match_len, SearchSnippet *out) {
+    memset(out, 0, sizeof(*out));
+    if (!chars || match_idx >= total_len) return;
+    const size_t cap = 64, max_chars = cap - 2;
+    size_t start = (match_idx > 18) ? (match_idx - 18) : 0;
+    size_t match_end = match_idx + match_len;
+    if (match_end > total_len) match_end = total_len;
+    size_t len = 0;
+    if (start > 0) out->text[len++] = L'\x2026';
+    for (size_t k = start; k < match_idx && len < 22; k++) {
+        uint32_t cp = chars[k].orig_cp ? chars[k].orig_cp : chars[k].norm_cp;
+        append_cp_utf16(out->text, cap - 1, &len, cp);
+    }
+    size_t ms = len;
+    for (size_t k = match_idx; k < match_end && len < max_chars; k++) {
+        uint32_t cp = chars[k].orig_cp ? chars[k].orig_cp : chars[k].norm_cp;
+        append_cp_utf16(out->text, cap - 1, &len, cp);
+    }
+    size_t me = len;
+    size_t k = match_end;
+    while (k < total_len && len < max_chars) {
+        uint32_t cp = chars[k].orig_cp ? chars[k].orig_cp : chars[k].norm_cp;
+        size_t before = len;
+        append_cp_utf16(out->text, cap - 1, &len, cp);
+        if (len == before) break;
+        k++;
+    }
+    if (k < total_len && len + 1 < cap) out->text[len++] = L'\x2026';
+    out->text[len] = L'\0';
+    out->match_start = (uint8_t)(ms <= 255 ? ms : 255);
+    out->match_len = (uint8_t)((me > ms && (me - ms) <= 255) ? (me - ms) : 0);
+}
+
 static void build_snippet(const PdfSearchTextBuf *buf, size_t match_idx, size_t match_len, SearchSnippet *out) {
     memset(out, 0, sizeof(*out));
     if (!buf || !buf->chars || match_idx >= buf->len) return;
-
-    const size_t cap = 64;
-    const size_t max_chars = cap - 2; /* leave room for optional trailing ellipsis + NUL */
-    size_t lead = 18;
-    size_t start = (match_idx > lead) ? (match_idx - lead) : 0;
+    const size_t cap = 64, max_chars = cap - 2;
+    size_t start = (match_idx > 18) ? (match_idx - 18) : 0;
     size_t match_end = match_idx + match_len;
     if (match_end > buf->len) match_end = buf->len;
-
     size_t len = 0;
-    if (start > 0) {
-        out->text[len++] = L'\x2026'; /* ellipsis */
-    }
+    if (start > 0) out->text[len++] = L'\x2026';
     for (size_t k = start; k < match_idx && len < 22; k++) {
         uint32_t cp = buf->chars[k].orig_cp ? buf->chars[k].orig_cp : buf->chars[k].norm_cp;
         append_cp_utf16(out->text, cap - 1, &len, cp);
     }
-
     size_t ms = len;
     for (size_t k = match_idx; k < match_end && len < max_chars; k++) {
         uint32_t cp = buf->chars[k].orig_cp ? buf->chars[k].orig_cp : buf->chars[k].norm_cp;
         append_cp_utf16(out->text, cap - 1, &len, cp);
     }
     size_t me = len;
-
     size_t k = match_end;
     while (k < buf->len && len < max_chars) {
         uint32_t cp = buf->chars[k].orig_cp ? buf->chars[k].orig_cp : buf->chars[k].norm_cp;
@@ -101,9 +131,7 @@ static void build_snippet(const PdfSearchTextBuf *buf, size_t match_idx, size_t 
         if (len == before) break;
         k++;
     }
-    if (k < buf->len && len + 1 < cap) {
-        out->text[len++] = L'\x2026';
-    }
+    if (k < buf->len && len + 1 < cap) out->text[len++] = L'\x2026';
     out->text[len] = L'\0';
     out->match_start = (uint8_t)(ms <= 255 ? ms : 255);
     out->match_len = (uint8_t)((me > ms && (me - ms) <= 255) ? (me - ms) : 0);
@@ -117,14 +145,11 @@ static void push_match(SearchClient *sc, SearchMatch m, const SearchSnippet *sni
         SearchSnippet *ns = nm ? (SearchSnippet *)realloc(sc->snippets, (size_t)ncap * sizeof(SearchSnippet)) : NULL;
         if (nm) sc->matches = nm;
         if (ns) sc->snippets = ns;
-        if (nm && ns) {
-            sc->match_cap = ncap;
-        }
+        if (nm && ns) sc->match_cap = ncap;
     }
     if (sc->match_count < sc->match_cap && sc->matches && sc->snippets) {
         sc->matches[sc->match_count] = m;
-        if (snip) sc->snippets[sc->match_count] = *snip;
-        else memset(&sc->snippets[sc->match_count], 0, sizeof(SearchSnippet));
+        sc->snippets[sc->match_count] = snip ? *snip : (SearchSnippet){0};
         sc->match_count++;
     }
     if (sc->first_match_ms < 0.0) {
@@ -132,13 +157,152 @@ static void push_match(SearchClient *sc, SearchMatch m, const SearchSnippet *sni
     }
     LeaveCriticalSection(&sc->cs);
 
-    DWORD now = GetTickCount();
-    if (!*notified_first || (now - *last_notify_tick) >= 120) {
-        *notified_first = true;
-        *last_notify_tick = now;
-        if (sc->notify_hwnd)
+    if (sc->notify_hwnd) {
+        DWORD now = GetTickCount();
+        if (!*notified_first || (now - *last_notify_tick) >= 120) {
+            *notified_first = true;
+            *last_notify_tick = now;
             PostMessageW(sc->notify_hwnd, WM_APP_SEARCH_PROGRESS, (WPARAM)page_done, 0);
+        }
     }
+}
+
+/* --- Multi-threaded lock-free NiroCore search worker --- */
+
+typedef struct MtHit {
+    int32_t step;
+    SearchMatch m;
+    SearchSnippet snip;
+} MtHit;
+
+typedef struct MtSearchCtx {
+    SearchClient *sc;
+    const NiroCoreDoc *core;
+    int32_t page_count;
+    int32_t start_page;
+    const uint32_t *qnorm;
+    size_t qlen;
+    bool match_case;
+    volatile LONG next_step;
+    volatile LONG notified_first;
+
+    const NiroIndexView *idx_view;
+    bool use_index;
+    NiroTrigramIndex *idx_builder; /* non-NULL only if !match_case && building index */
+
+    CRITICAL_SECTION hits_cs;
+    MtHit *hits;
+    int32_t hit_count;
+    int32_t hit_cap;
+} MtSearchCtx;
+
+static void mt_push_hit(MtSearchCtx *mc, int32_t step, SearchMatch m, const SearchSnippet *snip) {
+    EnterCriticalSection(&mc->hits_cs);
+    if (mc->hit_count >= mc->hit_cap) {
+        int32_t ncap = mc->hit_cap ? mc->hit_cap * 2 : 256;
+        MtHit *nh = (MtHit *)realloc(mc->hits, (size_t)ncap * sizeof(MtHit));
+        if (nh) { mc->hits = nh; mc->hit_cap = ncap; }
+    }
+    if (mc->hit_count < mc->hit_cap && mc->hits) {
+        mc->hits[mc->hit_count].step = step;
+        mc->hits[mc->hit_count].m = m;
+        mc->hits[mc->hit_count].snip = *snip;
+        mc->hit_count++;
+    }
+    if (mc->sc->first_match_ms < 0.0) {
+        mc->sc->first_match_ms = niro_now_ms() - mc->sc->start_ms;
+    }
+    LeaveCriticalSection(&mc->hits_cs);
+}
+
+static DWORD WINAPI mt_worker_proc(LPVOID param) {
+    MtSearchCtx *mc = (MtSearchCtx *)param;
+    NiroSearchScratch scratch;
+    niro_search_scratch_init(&scratch);
+    NiroCharVec vec = {0};
+    uint32_t *norm_buf = NULL;
+    size_t norm_cap = 0;
+
+    for (;;) {
+        if (InterlockedCompareExchange(&mc->sc->cancel_flag, 0, 0)) break;
+        LONG step = InterlockedIncrement(&mc->next_step) - 1;
+        if (step >= mc->page_count) break;
+
+        int32_t pidx = (mc->start_page + (int32_t)step) % mc->page_count;
+
+        /* Skip guaranteed non-matching pages using 32-byte/page trigram bloom index! */
+        if (mc->use_index && mc->qlen >= 3 && !niro_index_page_may_match(mc->idx_view, pidx, mc->qnorm, mc->qlen)) {
+            InterlockedIncrement(&mc->sc->pages_done);
+            InterlockedIncrement(&mc->sc->pages_skipped);
+            continue;
+        }
+
+        if (!niro_search_extract_page(mc->core, pidx, mc->match_case, true, &scratch, &vec)) {
+            InterlockedIncrement(&mc->sc->pages_done);
+            continue;
+        }
+
+        /* Populate trigram bloom index for free on first full scan (case-insensitive) */
+        if (mc->idx_builder && vec.len >= 3) {
+            if (vec.len > norm_cap) {
+                uint32_t *nb = (uint32_t *)realloc(norm_buf, vec.len * sizeof(uint32_t));
+                if (nb) { norm_buf = nb; norm_cap = vec.len; }
+            }
+            if (norm_buf && norm_cap >= vec.len) {
+                for (size_t k = 0; k < vec.len; k++) norm_buf[k] = vec.items[k].norm_cp;
+                niro_index_builder_add_page_norm(mc->idx_builder, pidx, norm_buf, vec.len);
+            }
+        }
+
+        if (vec.len >= mc->qlen) {
+            size_t limit = vec.len - mc->qlen;
+            uint32_t q0 = mc->qnorm[0];
+            for (size_t i = 0; i <= limit; ) {
+                if (vec.items[i].norm_cp != q0) { i++; continue; }
+                bool hit = true;
+                for (size_t j = 1; j < mc->qlen; j++) {
+                    if (vec.items[i + j].norm_cp != mc->qnorm[j]) { hit = false; break; }
+                }
+                if (!hit) { i++; continue; }
+
+                SearchSnippet snip;
+                build_snippet_from_extracted(vec.items, vec.len, i, mc->qlen, &snip);
+                NiroExtractedChar fc = vec.items[i];
+                float x0 = fc.x0, y0 = fc.y0, x1 = fc.x1, y1 = fc.y1;
+                for (size_t j = 1; j < mc->qlen; j++) {
+                    NiroExtractedChar cc = vec.items[i + j];
+                    if (cc.x1 <= cc.x0 && cc.y1 <= cc.y0) continue;
+                    if (fabsf(cc.y0 - y0) > (y1 - y0) * 0.8f && (x1 > x0)) {
+                        SearchMatch m = { pidx, x0, y0, x1, y1 };
+                        mt_push_hit(mc, (int32_t)step, m, &snip);
+                        x0 = cc.x0; y0 = cc.y0; x1 = cc.x1; y1 = cc.y1;
+                    } else {
+                        if (cc.x0 < x0) x0 = cc.x0;
+                        if (cc.y0 < y0) y0 = cc.y0;
+                        if (cc.x1 > x1) x1 = cc.x1;
+                        if (cc.y1 > y1) y1 = cc.y1;
+                    }
+                }
+                SearchMatch m = { pidx, x0, y0, x1, y1 };
+                mt_push_hit(mc, (int32_t)step, m, &snip);
+                i += mc->qlen;
+            }
+        }
+        InterlockedIncrement(&mc->sc->pages_done);
+    }
+
+    free(norm_buf);
+    niro_char_vec_free(&vec);
+    niro_search_scratch_free(&scratch);
+    return 0;
+}
+
+static int cmp_mt_hit(const void *a, const void *b) {
+    const MtHit *ha = (const MtHit *)a;
+    const MtHit *hb = (const MtHit *)b;
+    if (ha->step != hb->step) return ha->step - hb->step;
+    if (ha->m.y0 != hb->m.y0) return (ha->m.y0 < hb->m.y0) ? -1 : 1;
+    return (ha->m.x0 < hb->m.x0) ? -1 : (ha->m.x0 > hb->m.x0 ? 1 : 0);
 }
 
 static DWORD WINAPI search_thread_proc(LPVOID param) {
@@ -163,35 +327,108 @@ static DWORD WINAPI search_thread_proc(LPVOID param) {
     int32_t start_page = sc->start_page;
     if (start_page < 0 || start_page >= page_count) start_page = 0;
 
+    /* Fast path: lock-free multi-threaded NiroCore search + trigram bloom index! */
+    const NiroCoreDoc *core = pdf_engine_get_nirocore(eng);
+    if (core) {
+        MtSearchCtx mc;
+        memset(&mc, 0, sizeof(mc));
+        mc.sc = sc;
+        mc.core = core;
+        mc.page_count = page_count;
+        mc.start_page = start_page;
+        mc.qnorm = qnorm;
+        mc.qlen = qlen;
+        mc.match_case = sc->match_case;
+        InitializeCriticalSection(&mc.hits_cs);
+
+        NiroIndexView idx_view;
+        bool has_idx = (!sc->match_case && qlen >= 3) &&
+                       niro_index_open_view(niro_core_path(core), niro_core_file_size(core), page_count, &idx_view);
+        if (has_idx) {
+            mc.idx_view = &idx_view;
+            mc.use_index = true;
+        }
+
+        NiroTrigramIndex idx_builder;
+        bool build_idx = (!has_idx && !sc->match_case && page_count >= 64) &&
+                         niro_index_builder_init(&idx_builder, page_count, niro_core_file_size(core));
+        if (build_idx) mc.idx_builder = &idx_builder;
+
+        SYSTEM_INFO si; GetSystemInfo(&si);
+        int nthreads = (int)si.dwNumberOfProcessors;
+        if (nthreads > 4) nthreads = 4;
+        if (nthreads < 1) nthreads = 1;
+        if (page_count < 32) nthreads = 1;
+
+        HANDLE ths[4] = {0};
+        for (int t = 1; t < nthreads; t++) {
+            ths[t] = CreateThread(NULL, 128 * 1024, mt_worker_proc, &mc, 0, NULL);
+            if (ths[t]) SetThreadPriority(ths[t], THREAD_PRIORITY_BELOW_NORMAL);
+        }
+        mt_worker_proc(&mc);
+        for (int t = 1; t < nthreads; t++) {
+            if (ths[t]) { WaitForSingleObject(ths[t], INFINITE); CloseHandle(ths[t]); }
+        }
+
+        if (has_idx) niro_index_close_view(&idx_view);
+        if (build_idx) {
+            if (!InterlockedCompareExchange(&sc->cancel_flag, 0, 0)) {
+                niro_index_builder_save(&idx_builder, niro_core_path(core));
+            }
+            niro_index_builder_free(&idx_builder);
+        }
+
+        if (!InterlockedCompareExchange(&sc->cancel_flag, 0, 0) && mc.hit_count > 0) {
+            qsort(mc.hits, (size_t)mc.hit_count, sizeof(MtHit), cmp_mt_hit);
+            EnterCriticalSection(&sc->cs);
+            sc->matches = (SearchMatch *)malloc((size_t)mc.hit_count * sizeof(SearchMatch));
+            sc->snippets = (SearchSnippet *)malloc((size_t)mc.hit_count * sizeof(SearchSnippet));
+            if (sc->matches && sc->snippets) {
+                for (int32_t i = 0; i < mc.hit_count; i++) {
+                    sc->matches[i] = mc.hits[i].m;
+                    sc->snippets[i] = mc.hits[i].snip;
+                }
+                sc->match_count = mc.hit_count;
+                sc->match_cap = mc.hit_count;
+            }
+            LeaveCriticalSection(&sc->cs);
+        }
+
+        free(mc.hits);
+        DeleteCriticalSection(&mc.hits_cs);
+        free(qnorm);
+        EnterCriticalSection(&sc->cs);
+        sc->total_ms = niro_now_ms() - sc->start_ms;
+        LeaveCriticalSection(&sc->cs);
+        InterlockedExchange(&sc->running, 0);
+        if (sc->notify_hwnd && !InterlockedCompareExchange(&sc->cancel_flag, 0, 0)) {
+            PostMessageW(sc->notify_hwnd, WM_APP_SEARCH_DONE, (WPARAM)sc->match_count, 0);
+        }
+        return 0;
+    }
+
+    /* Fallback single-threaded path (encrypted/corrupt PDFs via sandboxed niro_fallback.exe) */
     PdfSearchTextBuf buf = {0};
     bool notified_first = false;
     DWORD last_notify_tick = GetTickCount();
 
     for (int32_t step = 0; step < page_count; step++) {
-        if (InterlockedCompareExchange(&sc->cancel_flag, 0, 0))
-            break;
-
+        if (InterlockedCompareExchange(&sc->cancel_flag, 0, 0)) break;
         int32_t pidx = (start_page + step) % page_count;
         bool purge_after = (((step + 1) % NIRO_SEARCH_PURGE_PAGES) == 0);
-
-        if (!pdf_engine_extract_page_search_text(eng, pidx, sc->match_case, purge_after, &buf))
-            continue;
+        if (!pdf_engine_extract_page_search_text(eng, pidx, sc->match_case, purge_after, &buf)) continue;
 
         if (buf.len >= qlen) {
             size_t limit = buf.len - qlen;
             uint32_t q0 = qnorm[0];
             for (size_t i = 0; i <= limit; ) {
-                if (buf.chars[i].norm_cp != q0) {
-                    i++;
-                    continue;
-                }
+                if (buf.chars[i].norm_cp != q0) { i++; continue; }
                 bool hit = true;
                 for (size_t j = 1; j < qlen; j++) {
                     if (buf.chars[i + j].norm_cp != qnorm[j]) { hit = false; break; }
                 }
                 if (!hit) { i++; continue; }
 
-                /* Merge consecutive glyph boxes on the same baseline */
                 SearchSnippet snip;
                 build_snippet(&buf, i, qlen, &snip);
                 PdfPageChar first_c = buf.chars[i];
@@ -215,28 +452,14 @@ static DWORD WINAPI search_thread_proc(LPVOID param) {
                 i += qlen;
             }
         }
-
         InterlockedExchange(&sc->pages_done, (LONG)(step + 1));
-        if (((step + 1) % 128) == 0) {
-            EmptyWorkingSet(GetCurrentProcess());
-        }
-        DWORD now = GetTickCount();
-        if (sc->notify_hwnd && (now - last_notify_tick) >= 180) {
-            last_notify_tick = now;
-            PostMessageW(sc->notify_hwnd, WM_APP_SEARCH_PROGRESS, (WPARAM)(step + 1), 0);
-        }
     }
 
     free(buf.chars);
     free(qnorm);
-    if (!InterlockedCompareExchange(&sc->cancel_flag, 0, 0)) {
-        pdf_engine_trim_memory(eng);
-    }
-
     EnterCriticalSection(&sc->cs);
     sc->total_ms = niro_now_ms() - sc->start_ms;
     LeaveCriticalSection(&sc->cs);
-
     InterlockedExchange(&sc->running, 0);
     if (sc->notify_hwnd && !InterlockedCompareExchange(&sc->cancel_flag, 0, 0)) {
         PostMessageW(sc->notify_hwnd, WM_APP_SEARCH_DONE, (WPARAM)sc->match_count, 0);
@@ -287,6 +510,7 @@ void search_client_clear(SearchClient *sc) {
     sc->total_ms = 0.0;
     LeaveCriticalSection(&sc->cs);
     InterlockedExchange(&sc->pages_done, 0);
+    InterlockedExchange(&sc->pages_skipped, 0);
 }
 
 void search_client_wait(SearchClient *sc) {
@@ -296,18 +520,9 @@ void search_client_wait(SearchClient *sc) {
     sc->thread_handle = NULL;
 }
 
-bool search_client_start(
-    SearchClient *sc,
-    PdfEngineState *eng,
-    const wchar_t *query_w,
-    int32_t start_page,
-    bool match_case)
-{
-    if (!sc || !eng || !pdf_engine_is_open(eng) || !query_w || !*query_w)
-        return false;
-
+bool search_client_start(SearchClient *sc, PdfEngineState *eng, const wchar_t *query_w, int32_t start_page, bool match_case) {
+    if (!sc || !eng || !pdf_engine_is_open(eng) || !query_w || !*query_w) return false;
     search_client_clear(sc);
-
     sc->eng = eng;
     wcsncpy_s(sc->query_w, 256, query_w, _TRUNCATE);
     sc->start_page = start_page;
@@ -316,12 +531,8 @@ bool search_client_start(
     sc->first_match_ms = -1.0;
     InterlockedExchange(&sc->cancel_flag, 0);
     InterlockedExchange(&sc->running, 1);
-
     sc->thread_handle = CreateThread(NULL, 128 * 1024, search_thread_proc, sc, 0, NULL);
-    if (!sc->thread_handle) {
-        InterlockedExchange(&sc->running, 0);
-        return false;
-    }
+    if (!sc->thread_handle) { InterlockedExchange(&sc->running, 0); return false; }
     SetThreadPriority(sc->thread_handle, THREAD_PRIORITY_BELOW_NORMAL);
     return true;
 }
@@ -329,28 +540,15 @@ bool search_client_start(
 bool search_client_is_running(const SearchClient *sc) {
     return sc && InterlockedCompareExchange((volatile LONG *)&sc->running, 0, 0) != 0;
 }
-
-int32_t search_client_match_count(const SearchClient *sc) {
-    return sc ? sc->match_count : 0;
-}
-
+int32_t search_client_match_count(const SearchClient *sc) { return sc ? sc->match_count : 0; }
 int32_t search_client_pages_done(const SearchClient *sc) {
     return sc ? (int32_t)InterlockedCompareExchange((volatile LONG *)&sc->pages_done, 0, 0) : 0;
 }
-
-double search_client_first_match_ms(const SearchClient *sc) {
-    return sc ? sc->first_match_ms : -1.0;
-}
-
-double search_client_total_ms(const SearchClient *sc) {
-    return sc ? sc->total_ms : 0.0;
-}
+double search_client_first_match_ms(const SearchClient *sc) { return sc ? sc->first_match_ms : -1.0; }
+double search_client_total_ms(const SearchClient *sc) { return sc ? sc->total_ms : 0.0; }
 
 const SearchMatch *search_client_lock_matches(SearchClient *sc, int32_t *out_count) {
-    if (!sc) {
-        if (out_count) *out_count = 0;
-        return NULL;
-    }
+    if (!sc) { if (out_count) *out_count = 0; return NULL; }
     EnterCriticalSection(&sc->cs);
     if (out_count) *out_count = sc->match_count;
     return sc->matches;

@@ -142,7 +142,24 @@ void pdf_engine_paint_viewport(
     int32_t active_match_index,
     const PdfTextSelection *selection);
 
-/* Low-priority, reusable-buffer single-page text extraction for in-process search */
+typedef struct PdfEngineStats {
+    bool nirocore_active;
+    bool fallback_active;
+    bool fallback_low_integrity;
+    bool fallback_job_sandbox;
+    uint32_t xref_count;
+    size_t xref_kb;
+    int32_t nirocore_pages_rendered;
+    int32_t fallback_pages_rendered;
+} PdfEngineStats;
+
+void pdf_engine_get_stats(const PdfEngineState *eng, PdfEngineStats *out);
+
+/* Expose read-only NiroCoreDoc for lock-free multi-threaded search (NULL if fallback-only) */
+struct NiroCoreDoc;
+const struct NiroCoreDoc *pdf_engine_get_nirocore(const PdfEngineState *eng);
+
+/* Fallback single-page text extraction (used by search only when NiroCore is unavailable) */
 bool pdf_engine_extract_page_search_text(
     PdfEngineState *eng,
     int32_t page_index,

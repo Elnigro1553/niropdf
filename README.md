@@ -1,27 +1,31 @@
-# NiroPDF Native C (v2.1.1)
+# NiroPDF Native C (v2.1.1 — Rama Experimental `NiroCore` Nivel 5)
 
-Lector de PDF nativo en **C puro (C17)** + **Win32 GDI** + **MuPDF 1.28.7 *stripped*** (solo PDF, sin fuentes Noto/CJK embebidas, sin JavaScript, sin OCR ni formatos secundarios). Diseñado a partir de la referencia de **`Elnigro1553/niropdf`** para lectura rápida y estudio con consumo mínimo de memoria en un único ejecutable portable de **~4.8 MB**.
+Lector de PDF nativo en **C puro (C17)** + **Win32 GDI** con motor híbrido zero-copy **`NiroCore`** (**0 bytes de MuPDF enlazados** en `niropdf.exe`, solo `zlib` + `FreeType slim` + `libjpeg`) y worker aislado **`niro_fallback.exe`** (MuPDF 1.28.7 *stripped* en sandbox **Low Integrity + Job Object** bajo demanda únicamente para PDFs cifrados, dañados o páginas complejas como `JPXDecode`). Diseñado a partir de la referencia de **`Elnigro1553/niropdf`** para lectura rápida y estudio.
+
+- **`niropdf.exe`:** **`1.37 MB`** (7 DLLs nativas de Windows, **cero MuPDF**).
+- **`niro_fallback.exe`:** **`4.23 MB`** (proceso separado, **0 MB** en RAM en libros normales; se cierra al cerrar el documento).
+- **Paquete portable (`NiroPdf-Native-win-x64.zip`):** **`3.16 MB`**.
 
 ## Características principales
 
 ### Lectura y visualización
 - **Tres modos de vista (`Ctrl+M`):** **Individual** (por defecto), **Libro (doble página)** y **Continuo vertical**.
 - **Recorte automático de márgenes blancos (`Ctrl+Shift+C`):** usa `fz_new_bbox_device` de forma no destructiva (caché de 2 páginas, 0 RAM extra) manteniendo alineados selección, enlaces y resaltados.
-- **Renderizado atómico sin barrido:** cada página visible se compila una vez a una `fz_display_list` temporal y se pinta por bandas de 64 px sobre un único `DIBSection` BGRA32, volcado con un solo `BitBlt` desde un doble buffer que se auto-libera tras 1.2 s de inactividad.
+- **Renderizado atómico sin barrido:** en libros normales **`NiroRender`** (C17 + FreeType slim + libjpeg + zlib) pinta directamente sobre un único `DIBSection` BGRA32 en una sola pasada (resolución de glifos fiel a PDF 1.7 §9.10.2 usando `/Encoding`, separando `/ToUnicode` para búsqueda/copia), volcado con un solo `BitBlt`. Si una página usa características complejas (`JPXDecode`, `SMask`, modos de mezcla, `Type3`, `JBIG2`), delega automáticamente al worker aislado `niro_fallback.exe`.
 - **Temas Claro / Sepia / Oscuro (`Ctrl+T`):** filtros de color acelerados con **SSE2** y barra de título / scrollbars adaptables (`DarkMode_Explorer`).
 - **Interacción completa:** selección y copiado de texto (`Ctrl+C`), enlaces internos y externos clicables, historial de saltos (`Alt+←/→` y botones laterales del ratón), rotación (`Ctrl+L`/`R`), zoom (`Ctrl±`, `Ctrl+0`, `Ctrl+1`, `Ctrl+2`) y pantalla completa (`F11`).
 
 ### Estudio y navegación
-- **Panel lateral (`F12` / `Ctrl+B`) con 3 pestañas:**
-  - **Índice:** caja de filtro en vivo tolerante a tildes (respetando `ñ`), conservación de ancestros y auto-expansión.
+- **Panel lateral (`F12` / `Ctrl+B`) virtualizado (`NiroSidebarOutline`):** reemplaza `SysTreeView32` por un control *owner-draw* ligero (16 B/fila; 2,570 marcadores en ~41 KB en vez de ~1.5–2 MB de COMCTL32) con 3 pestañas:
+  - **Índice:** caja de filtro en vivo tolerante a tildes (respetando `ñ`), conservación de ancestros y auto-expansión (hasta 250 nodos).
   - **Miniaturas:** vista virtualizada con caché LRU de 16 entradas bajo demanda.
   - **Resultados:** lista virtualizada con número de página y fragmento de contexto real con la coincidencia resaltada (accesible desde el botón **`≡`** de la búsqueda flotante).
-- **Búsqueda flotante moderna (`Ctrl+F`, `F3`/`Shift+F3`, `Aa`):** búsqueda en proceso tolerante a tildes con debounce de 260 ms. Los resultados se almacenan con `SearchMatch` de **20 bytes** y un arreglo paralelo de fragmentos que se libera al cerrar la búsqueda.
+- **Búsqueda flotante multi-hilo (`Ctrl+F`, `F3`/`Shift+F3`, `Aa`):** hasta 4 hilos sin bloqueos sobre el PDF mapeado en `NiroCore` (`mmap`), tolerante a tildes, con índice de trigramas en disco (`%LocalAppData%\LectorPdf\idx\<fnv64>.nidx`, 32 B/página, 0 KB en reposo) y debounce de 260 ms. Los resultados se almacenan con `SearchMatch` de **20 bytes** y un arreglo paralelo de fragmentos que se libera al cerrar la búsqueda.
 - **Apéndices en ventana flotante (`Ctrl+Shift+A`):** marca páginas clave y consúltalas en paralelo con opción de **`Fijar`** siempre encima.
 - **Sesiones de lectura y progreso:** pantalla de Inicio con documentos recientes (`history.json`, barra de progreso, fecha relativa y limpieza individual o total) y planes diarios con cronómetro en la barra inferior (`sessions.json`).
 
 ### Sistema y compatibilidad
-- **Ejecutable único portable (`niropdf.exe`, ~4.8 MB):** CRT estático (`/MT`, `/LTCG`, `/OPT:REF`, `/OPT:ICF`, `/utf-8`), icono y manifest `PerMonitorV2` embebidos, y metadatos `VS_VERSION_INFO` (`2.1.1.0`).
+- **Ejecutable principal portable (`niropdf.exe`, 1.37 MB) + worker aislado (`niro_fallback.exe`, 4.23 MB):** CRT estático (`/MT`, `/LTCG`, `/OPT:REF`, `/OPT:ICF`, `/utf-8`), icono y manifest `PerMonitorV2` embebidos, y metadatos `VS_VERSION_INFO` (`2.1.1.0`).
 - **Solo 7 DLLs nativas de Windows:** `KERNEL32`, `USER32`, `GDI32`, `COMDLG32`, `COMCTL32`, `SHELL32`, `ADVAPI32` (WinHTTP y UxTheme se cargan dinámicamente bajo demanda).
 - **Pestañas múltiples con hibernación total:** solo la pestaña activa permanece cargada (las demás quedan a 0 MB); la sesión se restaura automáticamente (`open_tabs.json`).
 - **Seguridad y robustez (0 MB extra):** mitigaciones en arranque (`ProcessImageLoadPolicy` con `NoRemoteImages`, `NoLowMandatoryLabelImages` y `PreferSystem32Images`; `ProcessStrictHandleCheckPolicy`), confirmación y lista blanca estricta para enlaces externos (`http`/`https`/`mailto`), escrituras JSON atómicas (`*.tmp` + `MoveFileExW`), parser consciente de comillas y escapes, y mitigaciones MSVC (`/GS`, `/guard:cf`, `/DYNAMICBASE`, `/NXCOMPAT`, `/HIGHENTROPYVA`, `/CETCOMPAT`).
@@ -51,9 +55,14 @@ Lector de PDF nativo en **C puro (C17)** + **Win32 GDI** + **MuPDF 1.28.7 *strip
 | Archivo | Responsabilidad |
 | :--- | :--- |
 | `main.c` | Ventana principal, barra de pestañas/herramientas/estado, enrutamiento de entrada |
-| `pdf_engine.c` | Motor MuPDF *stripped*, heap privado, `DisplayList`, bandas 64 px, doble página, *auto-crop*, impresión |
-| `search_ipc.c` | Búsqueda en hilo de baja prioridad, `SearchMatch` (20 B) y fragmentos de contexto (`SearchSnippet`) |
-| `sidebar.c` | Panel lateral con filtro de índice, miniaturas LRU-16 y resultados virtualizados |
+| `niro_core.c` | Parser PDF zero-copy (`mmap`), tabla XRef compacta de 8 B/obj, caché LRU `/ObjStm`, `/Outlines` y `/Annots` |
+| `niro_font.c` | Caché LRU de fuentes, `/ToUnicode` (búsqueda/copia), `/Encoding` + `/Differences` (renderizado fiel §9.10.2) y métricas |
+| `niro_render.c` | Rasterizador 2D por bandas en C17 + `FreeType slim` + `libjpeg` + `zlib`, polígonos, trazos, texto, imágenes y *auto-crop* |
+| `niro_search.c` / `niro_index.c` | Extractor de texto sin `fz_stext` e índice de trigramas Bloom en disco (32 B/pág., 0 KB en reposo) |
+| `fallback_client.c` / `fallback_worker.c` | IPC por memoria compartida y sandbox **Win32 Job Object + Low Integrity (`S-1-16-4096`)** para `niro_fallback.exe` |
+| `pdf_engine.c` | Fachada híbrida: enruta páginas normales a `NiroCore`/`NiroRender` y casos complejos/cifrados al worker aislado |
+| `search_ipc.c` | Búsqueda multi-hilo sin bloqueos (hasta 4 hilos), `SearchMatch` (20 B) y fragmentos (`SearchSnippet`) |
+| `sidebar.c` | Panel lateral con índice virtualizado `NiroSidebarOutline` (16 B/fila), miniaturas LRU-16 y resultados |
 | `search_overlay.c` | Tarjeta flotante de búsqueda con debounce y botones *owner-draw* |
 | `home_ui.c` | Pantalla de Inicio desplazable (recientes, sesiones, idioma, `.pdf`, actualizaciones) |
 | `appendix_win.c` | Ventana flotante de apéndices |
@@ -63,28 +72,35 @@ Lector de PDF nativo en **C puro (C17)** + **Win32 GDI** + **MuPDF 1.28.7 *strip
 | `print_pdf.c` | Impresión nativa Win32 por bandas |
 | `ui_chrome.c` | Botones hover, bordes redondeados, tooltips, DWM, scrollbars oscuros y diálogo de contraseña |
 | `i18n.c` / `updater.c` / `version.h` | Localización ES/EN, comprobación opcional de versión y versionado central |
-| `bench.c` | Suite automática `--selftest` (26 checks) y benchmark `--bench` |
+| `bench.c` | Suite automática `--selftest` (34 checks), benchmark `--bench` y comparación visual `--dump-bmp` |
 
 ## Benchmark real — `83800_spa_merged.pdf` (4,266 páginas, 40.06 MB, búsqueda `"jesus"`)
 
-| Métrica | NiroPDF WPF (`v1.0.3`) | Native C `v2.0.0` | **Native C `v2.1.0`** |
+| Métrica | NiroPDF WPF (`v1.0.3`) | Native C `v2.1.1` (MuPDF) | **Nivel 5 `NiroCore` (C17)** |
 | :--- | :---: | :---: | :---: |
-| **Tamaño del `.exe`** | ~8 MB (+ .NET 10) | 4.52 MB | **4.71 MB** (standalone) |
-| **Render p.1 (Claro)** | — | 2.86 ms | **3.00 ms** |
-| **Render p.2501 (Claro / Sepia / Oscuro)** | — | 11.6 / 11.5 / 10.3 ms | **11.41 / 11.30 / 11.77 ms** |
-| **Continuo p.2501 (Claro)** | — | 12.38 ms | **10.43 ms** |
-| **MuPDF heap `Live` / `Peak`** | — | 1.48 MB / 8.56 MB | **1.48 MB / 8.56 MB** |
-| **RAM reposo (incl. DC offscreen 3 MB)** | ~150 MB | 0.07 MB WS\* / 9.10 MB Priv | **0.08 MB WS\* / 8.70 MB Priv** |
-| **Tiempo al 1.er resultado / Total (`jesus`)** | — | 1,888 ms / 7,573 ms | **2,224 ms / 9,173 ms** |
-| **PICO TOTAL buscando `"jesus"` (+2,360 snippets)** | **~260 MB** | 8.03 MB WS\* / 13.01 MB Priv | **8.56 MB WS\* / 14.67 MB Priv** |
-| **RAM TOTAL tras finalizar búsqueda** | **~260 MB (no baja)** | 0.07 MB WS\* / 12.86 MB Priv | **0.08 MB WS\* / 13.77 MB Priv** |
+| **Tamaño del `.exe` principal** | ~8 MB (+ .NET 10) | 4.73 MB | **1.37 MB** (+ `niro_fallback.exe` 4.23 MB) |
+| **Apertura (4,266 págs.)** | — | 89.41 ms | **14.79 ms** (**6.0x más rápido**) |
+| **Carga de Índice (2,570 nodos)** | — | 78.12 ms | **6.57 ms** (**11.9x más rápido**) |
+| **Render p.1 (Claro)** | — | 3.00 ms | **2.14 ms** |
+| **Render p.2501 (Claro / Sepia / Oscuro)** | — | 11.41 / 11.30 / 11.77 ms | **11.08 / 11.15 / 9.89 ms** |
+| **Continuo p.2501 (Claro)** | — | 10.43 ms | **9.92 ms** |
+| **Heap MuPDF en `niropdf.exe`** | — | 1.48 MB Live / 8.56 MB Peak | **0.00 MB / 0.00 MB** (`fb_pages=0`) |
+| **RAM arranque / tras abrir+índice** | — | — | **1.44 MB / 2.84 MB Priv** |
+| **RAM reposo (recortada, post-render)** | ~150 MB | 0.08 MB WS\* / 8.70 MB Priv | **0.08 MB WS\* / 6.47 MB Priv** |
+| **Búsqueda `"jesus"` 1.er resultado** | — | 2,224 ms | **104.05 ms frío / 99.11 ms tibio** (**22.4x**) |
+| **Búsqueda `"jesus"` total** | — | 9,173 ms | **431.36 ms frío / 391.35 ms tibio** (**23.4x**) |
+| **Coincidencias `"jesus"`** | — | 2,360 | **2,352** |
+| **Búsqueda rara `"melquisedec"` (84 hits)** | — | — | **416.31 ms** |
+| **PICO TOTAL buscando `"jesus"` (4 hilos)** | **~260 MB** | 8.56 MB WS\* / 14.67 MB Priv | **29.60 MB WS / 15.26 MB Priv** |
+| **RAM TOTAL tras finalizar búsqueda** | **~260 MB (no baja)** | 0.08 MB WS\* / 13.77 MB Priv | **0.08 MB WS\* / 9.85 MB Priv** |
 
-*\*`EmptyWorkingSet` solicita a Windows liberar las páginas frías del Working Set; los **Private Bytes** (`8.70 MB` reposo / `14.67 MB` pico) reflejan la memoria realmente comprometida por el proceso.*
+*\*`EmptyWorkingSet` solicita a Windows liberar las páginas frías del Working Set; los **Private Bytes** reflejan la memoria realmente comprometida por el proceso.*
 
 ## Compilación, pruebas y empaquetado
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File scripts/fetch_mupdf.ps1
+powershell -ExecutionPolicy Bypass -File scripts/build_core_deps.ps1
 powershell -ExecutionPolicy Bypass -File scripts/build_mupdf.ps1
 powershell -ExecutionPolicy Bypass -File scripts/build_app.ps1
 powershell -ExecutionPolicy Bypass -File scripts/run_tests.ps1

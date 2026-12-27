@@ -2706,6 +2706,13 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPWSTR lpCmdLi
         return code;
     }
 
+    if (argv && argc >= 6 && wcscmp(argv[1], L"--dump-bmp") == 0) {
+        int32_t pnum = (int32_t)_wtoi(argv[3]);
+        int code = run_dump_bmp(argv[2], pnum, argv[4], argv[5]);
+        LocalFree(argv);
+        return code;
+    }
+
     enable_dpi_awareness();
 
     /* Single-instance forwarding: open new PDFs as a tab in the existing window */

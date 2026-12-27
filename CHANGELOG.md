@@ -2,6 +2,17 @@
 
 Todos los cambios relevantes de **NiroPDF Native C** (basado en la referencia de diseño de `Elnigro1553/niropdf`).
 
+## [Nivel 5 — `exp/nirocore-level5`] — 2026-12-26 (experimental local)
+
+### Motor híbrido zero-copy `NiroCore` (0 bytes de MuPDF en `niropdf.exe`)
+- **`niro_core.c`:** lectura zero-copy vía `mmap`, tabla XRef compacta de 8 B/objeto (clásica + `/Type /XRef` + predictores PNG/TIFF + `/Prev`), caché LRU de 2 ranuras para `/ObjStm`, `/Pages`, `/Outlines` y `/Annots`.
+- **`niro_font.c` + `niro_render.c`:** rasterizador 2D por bandas en C17 + `FreeType slim` + `libjpeg` + `zlib` (`build/libnirocore_deps.lib`, 1.99 MB). Separa `enc_uni_map` (`/Encoding`, usado para renderizado fiel según PDF 1.7 §9.10.2) de `uni_map` (`/ToUnicode`, usado para búsqueda y copia), corrigiendo fuentes Type1C/CFF de InDesign con `/ToUnicode` en minúsculas. Incluye *auto-crop* por bounding box de tinta sin rasterizar.
+- **Worker aislado `niro_fallback.exe` (`fallback_client.c` + `fallback_worker.c`):** proceso separado con MuPDF *stripped* lanzado bajo demanda dentro de **Win32 Job Object** (`KILL_ON_JOB_CLOSE`, `ACTIVE_PROCESS=1`, `UILIMIT_ALL`) + **Low Mandatory Integrity (`S-1-16-4096`)**, con IPC por memoria compartida y *handles* heredados. Se usa solo para PDFs cifrados, dañados o páginas complejas (ej. imágenes `JPXDecode`), y se termina al cerrar el documento.
+- **Búsqueda multi-hilo + índice de trigramas (`niro_search.c` + `niro_index.c` + `search_ipc.c`):** hasta 4 hilos sin bloqueos sobre `mmap` + filtro Bloom de 32 B/pág. persistido en `%LocalAppData%\LectorPdf\idx\<fnv64>.nidx` (0 KB en reposo).
+- **Índice virtualizado (`sidebar.c`):** `NiroSidebarOutline` *owner-draw* (16 B/fila) en lugar de `SysTreeView32`.
+- **Resultados medidos (`83800_spa_merged.pdf`, 4,266 págs.):** `niropdf.exe` **1.37 MB** (7 DLLs nativas, CFG `C160`), apertura **14.79 ms** (6.0x), índice **6.57 ms** (11.9x), búsqueda `"jesus"` **431.36 ms frío / 391.35 ms tibio** (23.4x, 2,352 coincidencias), RAM reposo **6.47 MB Priv**, RAM post-búsqueda **9.85 MB Priv**, **0.00 MB** de MuPDF en libros normales.
+- **Pruebas y verificación visual:** **34/34** `--selftest` en ASAN y Release (`low_integrity=1 job_sandbox=1`), empaquetado portable (`3.16 MB`) y verificación visual `--dump-bmp` en páginas 1, 2027 y 2501.
+
 ## [2.1.1] — 2026-12-26
 
 ### Seguridad y robustez (incluye mejoras integradas de `Elnigro1553/niropdf`)

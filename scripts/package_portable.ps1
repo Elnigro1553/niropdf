@@ -15,6 +15,8 @@ if (Test-Path $zipPath) { Remove-Item $zipPath -Force }
 
 New-Item -ItemType Directory -Path $stageDir -Force | Out-Null
 Copy-Item $exe (Join-Path $stageDir "niropdf.exe") -Force
+$fbExe = Join-Path $buildDir "niro_fallback.exe"
+if (Test-Path $fbExe) { Copy-Item $fbExe (Join-Path $stageDir "niro_fallback.exe") -Force }
 Copy-Item (Join-Path $root "assets\perrolibro.ico") (Join-Path $stageDir "perrolibro.ico") -Force
 Copy-Item (Join-Path $root "README.md") (Join-Path $stageDir "README.md") -Force
 
