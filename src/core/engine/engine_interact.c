@@ -114,7 +114,16 @@ HBITMAP pdf_engine_render_thumbnail(
                             eng->renderer, eng->core, page_index,
                             (uint8_t *)bits, tw, th, 0, (double)scale, 0, 0,
                             pi.crop_box, false, 0, th) == NIRO_RENDER_OK) {
-                        if (theme != THEME_LIGHT) eng_apply_theme_filter_sse2_ex((uint8_t *)bits, tw * th, theme, eng->smart_dark_mode);
+                        if (theme != THEME_LIGHT) {
+                            bool keep_dark = (theme == THEME_DARK && eng->smart_dark_mode &&
+                                              eng_is_dark_page_slice((const uint8_t *)bits, tw, 0, 0, tw, th));
+                            if (keep_dark) {
+                                uint8_t *pxb = (uint8_t *)bits;
+                                for (int i = 3; i < tw * th * 4; i += 4) pxb[i] = 255;
+                            } else {
+                                eng_apply_theme_filter_sse2_ex((uint8_t *)bits, tw * th, theme, eng->smart_dark_mode);
+                            }
+                        }
                         if (out_w) *out_w = tw;
                         if (out_h) *out_h = th;
                     } else {
@@ -127,7 +136,7 @@ HBITMAP pdf_engine_render_thumbnail(
     }
     if (!hbmp && eng_ensure_fallback_open_unlocked(eng)) {
         int tw = 0, th = 0;
-        const uint8_t *shm = fallback_client_render_thumb(eng->fallback, page_index, max_w, max_h, (int)theme, &tw, &th);
+        const uint8_t *shm = fallback_client_render_thumb_ex(eng->fallback, page_index, max_w, max_h, (int)theme, eng->smart_dark_mode, &tw, &th);
         if (shm && tw > 0 && th > 0) {
             eng->fallback_last_use_tick = GetTickCount64();
             BITMAPINFO bmi; memset(&bmi, 0, sizeof(bmi));

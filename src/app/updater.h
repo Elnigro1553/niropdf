@@ -11,12 +11,14 @@
 typedef struct UpdateCheckResult {
     bool ok;
     bool has_update;
+    bool is_repair;
     bool is_installer_asset;
     wchar_t latest_tag[32];
     wchar_t release_url[512];
     wchar_t asset_name[128];
     wchar_t asset_url[512];
     wchar_t sha256_url[512];
+    wchar_t release_notes[384];
     wchar_t error_msg[256];
 } UpdateCheckResult;
 

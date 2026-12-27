@@ -145,7 +145,14 @@ int run_benchmark(const wchar_t *pdf_path, const wchar_t *query_w, const wchar_t
     PdfEngineStats st_b = {0};
     pdf_engine_get_stats(eng, &st_b);
 
-    Sleep(200);
+    Sleep(100);
+    pdf_engine_trim_memory(eng);
+    size_t ws_after_live = 0, priv_after_live = 0;
+    niro_get_process_memory_kb(&ws_after_live, &priv_after_live);
+
+    /* Clear active search results list to reflect real closed-searchbar RAM */
+    search_client_clear(sc);
+    Sleep(100);
     pdf_engine_trim_memory(eng);
     size_t mu_after_live = 0, mu_after_peak = 0;
     pdf_engine_get_mupdf_mem(eng, &mu_after_live, &mu_after_peak);
@@ -177,6 +184,7 @@ int run_benchmark(const wchar_t *pdf_path, const wchar_t *query_w, const wchar_t
     BENCH_LOG("Search warm matches:    %d (1st %.2f ms | total %.2f ms)\n", warm_matches, warm_first_ms, warm_total_ms);
     BENCH_LOG("Search rare 'melquisedec': %d matches (total %.2f ms)\n", rare_matches, rare_total_ms);
     BENCH_LOG("TOTAL Peak (search):    WS %.2f MB | Private %.2f MB\n", peak_ui_ws / 1024.0, peak_ui_priv / 1024.0);
+    BENCH_LOG("After Search (list live): WS %.2f MB | Private %.2f MB\n", ws_after_live / 1024.0, priv_after_live / 1024.0);
     BENCH_LOG("TOTAL After Search:     WS %.2f MB | Private %.2f MB\n", ws_after / 1024.0, priv_after / 1024.0);
     BENCH_LOG("Matches array RAM:      %.2f KB (%d x 20 bytes)\n", (matches * 20.0) / 1024.0, matches);
     BENCH_LOG("Viewport array RAM:     %.2f KB (%d x 12 bytes)\n", (page_count * 12.0) / 1024.0, page_count);

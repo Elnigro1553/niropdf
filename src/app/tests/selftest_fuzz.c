@@ -203,6 +203,20 @@ int bt_run_fuzz_corpus(HANDLE h_out, const wchar_t *test_dir) {
         if (rec_ok) bt_log(h_out, "[PASS] updater crash recovery restores .bak & cleans stale .new/.bak\n");
         else { bt_log(h_out, "[FAIL] updater crash recovery\n"); fails++; }
 
+        /* Verify orphan %TEMP%\niro_update_* dir cleanup (non-existent PID) */
+        wchar_t tbase[MAX_PATH] = {0}, orphan_d[MAX_PATH * 2], orphan_s[MAX_PATH * 2], orphan_f[MAX_PATH * 2];
+        GetTempPathW(MAX_PATH, tbase);
+        swprintf_s(orphan_d, MAX_PATH * 2, L"%sniro_update_99999991", tbase);
+        swprintf_s(orphan_s, MAX_PATH * 2, L"%s\\stage", orphan_d);
+        swprintf_s(orphan_f, MAX_PATH * 2, L"%s\\pkg.tmp", orphan_s);
+        CreateDirectoryW(orphan_d, NULL);
+        CreateDirectoryW(orphan_s, NULL);
+        fuzz_write_file(orphan_f, "x", 1);
+        updater_recover_leftovers_in_dir(NULL);
+        bool orph_ok = (GetFileAttributesW(orphan_d) == INVALID_FILE_ATTRIBUTES);
+        if (orph_ok) bt_log(h_out, "[PASS] updater cleans orphan temp update directories on startup\n");
+        else { bt_log(h_out, "[FAIL] updater orphan temp cleanup\n"); fails++; }
+
         bool ver_ok = updater_is_install_complete_in_dir(NULL, NIRO_VER_MAJOR, NIRO_VER_MINOR, NIRO_VER_PATCH) &&
                       !updater_is_install_complete_in_dir(NULL, NIRO_VER_MAJOR + 1, 0, 0) &&
                       !updater_is_install_complete_in_dir(rdir, NIRO_VER_MAJOR, NIRO_VER_MINOR, NIRO_VER_PATCH);
@@ -534,6 +548,7 @@ int bt_run_fuzz_corpus(HANDLE h_out, const wchar_t *test_dir) {
         size_t fbcap = img_len + 2048;
         char *fbbuf = (char *)malloc(fbcap);
         bool dc_ok = false, fb_dk_ok = false;
+        bool dc_th_ok = false, fb_th_ok = false;
         if (fbbuf) {
             size_t fp2 = 0, foff[6];
             const char *fcs = "q /GS1 gs 64 0 0 64 68 68 cm /Im1 Do Q";
@@ -568,6 +583,17 @@ int bt_run_fuzz_corpus(HANDLE h_out, const wchar_t *test_dir) {
                     GdiFlush();
                     const uint8_t *px = (const uint8_t *)bits + ((size_t)40 * 248u + 40u) * 4u;
                     dc_ok = (px[2] < 60 && px[1] < 60 && px[0] < 60);
+                    int tw = 0, th = 0;
+                    HBITMAP thbmp = pdf_engine_render_thumbnail(edk, 0, 124, 152, THEME_DARK, &tw, &th);
+                    if (thbmp && tw > 0 && th > 0) {
+                        BITMAP bm; memset(&bm, 0, sizeof(bm));
+                        if (GetObjectW(thbmp, sizeof(bm), &bm) && bm.bmBits) {
+                            GdiFlush();
+                            const uint8_t *tpx = (const uint8_t *)bm.bmBits + ((size_t)(th / 6) * (size_t)tw + (size_t)(tw / 6)) * 4u;
+                            dc_th_ok = (tpx[2] < 60 && tpx[1] < 60 && tpx[0] < 60);
+                        }
+                        DeleteObject(thbmp);
+                    }
                     viewport_free(&dvp); pdf_engine_close(edk);
                 }
                 if (fuzz_write_file(pfbdk, fbbuf, fp2) && pdf_engine_open_ex(edk, pfbdk, NULL, &pc, &pw, &ph, &npw, err, 128)) {
@@ -578,6 +604,19 @@ int bt_run_fuzz_corpus(HANDLE h_out, const wchar_t *test_dir) {
                     const uint8_t *mid  = (const uint8_t *)bits + ((size_t)124 * 248u + 124u) * 4u;
                     fb_dk_ok = (edge[2] < 60 && edge[1] < 60 && edge[0] < 60) && (mid[2] > 180 && mid[0] < 60);
                     if (!fb_dk_ok) bt_log(h_out, "  [DIAG fb_dk] edge=(%u,%u,%u) mid=(%u,%u,%u)\n", edge[2], edge[1], edge[0], mid[2], mid[1], mid[0]);
+                    int tw = 0, th = 0;
+                    HBITMAP thbmp = pdf_engine_render_thumbnail(edk, 0, 124, 152, THEME_DARK, &tw, &th);
+                    if (thbmp && tw > 0 && th > 0) {
+                        BITMAP bm; memset(&bm, 0, sizeof(bm));
+                        if (GetObjectW(thbmp, sizeof(bm), &bm) && bm.bmBits) {
+                            GdiFlush();
+                            const uint8_t *te = (const uint8_t *)bm.bmBits + ((size_t)(th / 6) * (size_t)tw + (size_t)(tw / 6)) * 4u;
+                            const uint8_t *tm = (const uint8_t *)bm.bmBits + ((size_t)(th / 2) * (size_t)tw + (size_t)(tw / 2)) * 4u;
+                            fb_th_ok = (te[2] < 60 && te[1] < 60 && te[0] < 60) && (tm[2] > 180 && tm[0] < 60);
+                            if (!fb_th_ok) bt_log(h_out, "  [DIAG fb_th] edge=(%u,%u,%u) mid=(%u,%u,%u) %dx%d\n", te[2], te[1], te[0], tm[2], tm[1], tm[0], tw, th);
+                        }
+                        DeleteObject(thbmp);
+                    }
                     viewport_free(&dvp); pdf_engine_close(edk);
                 }
             }
@@ -590,8 +629,12 @@ int bt_run_fuzz_corpus(HANDLE h_out, const wchar_t *test_dir) {
         }
         if (dc_ok) bt_log(h_out, "[PASS] Smart Dark Mode keeps dark covers dark instead of inverting to white\n");
         else { bt_log(h_out, "[FAIL] Smart Dark Mode dark cover preservation\n"); fails++; }
+        if (dc_th_ok) bt_log(h_out, "[PASS] Smart Dark Mode keeps dark cover thumbnails dark\n");
+        else { bt_log(h_out, "[FAIL] Smart Dark Mode dark cover thumbnail preservation\n"); fails++; }
         if (fb_dk_ok) bt_log(h_out, "[PASS] Smart Dark Mode in fallback worker preserves 64x64 color photos\n");
         else { bt_log(h_out, "[FAIL] Smart Dark Mode fallback photo preservation\n"); fails++; }
+        if (fb_th_ok) bt_log(h_out, "[PASS] Smart Dark Mode in fallback thumbnails preserves 64x64 color photos\n");
+        else { bt_log(h_out, "[FAIL] Smart Dark Mode fallback thumbnail photo preservation\n"); fails++; }
     }
 
     free(bgra);

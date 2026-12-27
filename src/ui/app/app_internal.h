@@ -187,6 +187,7 @@ typedef struct AppState {
     bool checking_update;
     bool applying_update;
     bool silent_update_check;
+    bool update_checked_once;
     wchar_t available_update_tag[32];
 
     /* Tab bar hover tracking */

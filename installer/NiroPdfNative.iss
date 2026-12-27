@@ -2,7 +2,7 @@
 ; Sin requisito de .NET ni VC++ Redistributable — Arquitectura híbrida portable (niropdf.exe ~1.58 MB + niro_fallback.exe ~4.23 MB + niro_sig.dll ~104 KB)
 ; Reemplaza limpiamente la versión anterior de NiroPDF (C# / .NET)
 #define MyAppName "NiroPDF"
-#define MyAppVersion "4.1.0"
+#define MyAppVersion "4.1.8"
 #define MyAppPublisher "Elnigro1553"
 #define MyAppURL "https://github.com/Elnigro1553/niropdf"
 #define MyAppExeName "niropdf.exe"

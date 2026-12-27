@@ -9,6 +9,7 @@
  * If *out_check_update is set to true, caller should trigger an update check. */
 bool settings_dialog_show(HWND parent, AppSettings *io_settings,
                           const wchar_t *available_update_tag, bool checking_update,
+                          bool update_checked_once,
                           HFONT font, double dpi_scale, bool *out_check_update);
 
 #endif /* NIRO_SETTINGS_UI_H */

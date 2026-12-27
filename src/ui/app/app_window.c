@@ -493,6 +493,7 @@ static LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM l
             app->checking_update = false;
             app->silent_update_check = false;
             if (res && res->ok) {
+                app->update_checked_once = true;
                 if (res->has_update && res->latest_tag[0])
                     wcsncpy_s(app->available_update_tag, 32, res->latest_tag, _TRUNCATE);
                 else
@@ -504,9 +505,17 @@ static LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM l
                     if (!res->ok) {
                         MessageBoxW(hwnd, res->error_msg[0] ? res->error_msg : i18n_tr(STR_MSG_UPDATE_ERR), NIRO_APP_NAME, MB_OK | MB_ICONWARNING);
                     } else if (res->has_update) {
-                        wchar_t msgbuf[512];
+                        wchar_t msgbuf[1024];
                         if (res->asset_url[0] && res->sha256_url[0]) {
-                            swprintf(msgbuf, 512, i18n_tr(STR_MSG_UPDATE_AVAIL_AUTO_FMT), res->latest_tag, NIRO_VERSION_STR);
+                            if (res->is_repair) {
+                                swprintf_s(msgbuf, 1024, i18n_tr(STR_MSG_UPDATE_REPAIR_FMT), res->latest_tag);
+                            } else {
+                                swprintf_s(msgbuf, 1024, i18n_tr(STR_MSG_UPDATE_AVAIL_AUTO_FMT), res->latest_tag, NIRO_VERSION_STR);
+                                if (res->release_notes[0]) {
+                                    wcscat_s(msgbuf, 1024, L"\n\n");
+                                    wcscat_s(msgbuf, 1024, res->release_notes);
+                                }
+                            }
                             if (MessageBoxW(hwnd, msgbuf, NIRO_APP_NAME, MB_YESNO | MB_ICONINFORMATION) == IDYES) {
                                 app->applying_update = true;
                                 wcscpy_s(app->status_override, 256, i18n_tr(STR_MSG_UPDATE_DOWNLOADING));
@@ -514,7 +523,15 @@ static LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM l
                                 updater_download_and_apply_async(hwnd, res);
                             }
                         } else {
-                            swprintf(msgbuf, 512, i18n_tr(STR_MSG_UPDATE_AVAIL_FMT), res->latest_tag, NIRO_VERSION_STR);
+                            if (res->is_repair) {
+                                swprintf_s(msgbuf, 1024, i18n_tr(STR_MSG_UPDATE_REPAIR_FMT), res->latest_tag);
+                            } else {
+                                swprintf_s(msgbuf, 1024, i18n_tr(STR_MSG_UPDATE_AVAIL_FMT), res->latest_tag, NIRO_VERSION_STR);
+                                if (res->release_notes[0]) {
+                                    wcscat_s(msgbuf, 1024, L"\n\n");
+                                    wcscat_s(msgbuf, 1024, res->release_notes);
+                                }
+                            }
                             if (MessageBoxW(hwnd, msgbuf, NIRO_APP_NAME, MB_YESNO | MB_ICONINFORMATION) == IDYES) {
                                 const wchar_t *safe_url = niro_is_safe_release_url(res->release_url)
                                     ? res->release_url

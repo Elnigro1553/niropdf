@@ -443,12 +443,13 @@ const uint8_t *fallback_client_render_band(
                                           out_bx0, out_by0, out_bx1, out_by1);
 }
 
-const uint8_t *fallback_client_render_thumb(
+const uint8_t *fallback_client_render_thumb_ex(
     FallbackClient *fc,
     int32_t page_index,
     int max_w,
     int max_h,
     int theme,
+    bool smart_dark,
     int *out_w,
     int *out_h)
 {
@@ -460,7 +461,8 @@ const uint8_t *fallback_client_render_thumb(
     FbReqHdr req; memset(&req, 0, sizeof(req));
     req.magic = FB_PROTO_MAGIC; req.cmd = FB_CMD_RENDER_THUMB;
     req.page_index = page_index;
-    req.a = max_w; req.b = max_h; req.c = theme;
+    req.a = max_w; req.b = max_h;
+    req.c = (theme & 3) | ((smart_dark ? 1 : 0) << 8);
     req.handle_val = fc->remote_shm;
 
     FbRespHdr resp;
@@ -468,6 +470,18 @@ const uint8_t *fallback_client_render_thumb(
     if (out_w) *out_w = resp.a;
     if (out_h) *out_h = resp.b;
     return fc->shm_ptr;
+}
+
+const uint8_t *fallback_client_render_thumb(
+    FallbackClient *fc,
+    int32_t page_index,
+    int max_w,
+    int max_h,
+    int theme,
+    int *out_w,
+    int *out_h)
+{
+    return fallback_client_render_thumb_ex(fc, page_index, max_w, max_h, theme, true, out_w, out_h);
 }
 
 FbTextChar *fallback_client_extract_text(FallbackClient *fc, int32_t page_index, int32_t *out_count) {

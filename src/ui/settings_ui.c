@@ -130,6 +130,7 @@ static HWND make_cfg_chk(HWND p, const wchar_t *t, int id, int x, int y, int w, 
 
 bool settings_dialog_show(HWND parent, AppSettings *io_settings,
                           const wchar_t *available_update_tag, bool checking_update,
+                          bool update_checked_once,
                           HFONT font, double dpi_scale, bool *out_check_update)
 {
     if (out_check_update) *out_check_update = false;
@@ -217,7 +218,8 @@ bool settings_dialog_show(HWND parent, AppSettings *io_settings,
         swprintf_s(av, 64, i18n_tr(STR_CFG_UPD_AVAIL_FMT), available_update_tag);
         swprintf_s(upd_txt, 96, L"v%s — %s", NIRO_VERSION_STR, av);
     } else {
-        swprintf_s(upd_txt, 96, L"v%s — %s", NIRO_VERSION_STR, i18n_tr(STR_CFG_UPD_UPTODATE));
+        swprintf_s(upd_txt, 96, L"v%s — %s", NIRO_VERSION_STR,
+                   update_checked_once ? i18n_tr(STR_CFG_UPD_UPTODATE) : i18n_tr(STR_CFG_UPD_UNCHECKED));
     }
     make_cfg_lbl(dlg, upd_txt, pad, y + cpx(&st, 5), cpx(&st, 224), cpx(&st, 22), font);
 

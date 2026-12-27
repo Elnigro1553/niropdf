@@ -2,6 +2,26 @@
 
 Todos los cambios relevantes de **NiroPDF Native C** (basado en la referencia de diseño de `Elnigro1553/niropdf`).
 
+## [4.1.8] — 2026-12-27 (`main` y `exp/v4` en `nonnezzz/niropdf`)
+
+### Corregido
+- **Miniaturas del panel lateral en Modo Oscuro inteligente (`engine_interact.c`, `fallback_client.c/.h`, `fallback_worker.c`):**
+  - En páginas nativas, `pdf_engine_render_thumbnail` ahora comprueba `eng_is_dark_page_slice` antes de invertir, evitando que las portadas oscuras se muestren en blanco en la miniatura.
+  - En páginas *fallback* (`JPXDecode`/`DeviceCMYK`/`/BM /Multiply`), `fallback_client_render_thumb_ex` envía `smart_dark` en el bit 8 de `req.c`; `FB_CMD_RENDER_THUMB` aplica `SmartDarkDev` con `ctm` en `fz_run_display_list` y etiquetado diferido `sdd_apply_tags` tras `fz_close_device`, además de comprobar `is_dark_page_bgra`.
+- **Estado preciso y limpieza interna en Configuración (`settings_ui.c/.h`, `app_internal.h`, `app_window.c`, `app_chrome.c`, `app_commands.c`, `i18n.c/.h`):**
+  - Nuevo indicador `update_checked_once` en `AppState`: muestra **`Sin comprobar` / `Not checked`** en lugar de `Al día` cuando aún no se ha ejecutado ninguna comprobación de actualizaciones.
+  - Extraído `rebuild_viewport_after_crop` en `app_commands.c` para compartirlo entre `app_toggle_auto_crop` y `app_apply_settings`, eliminando el doble toggle y la doble escritura de `settings.json`.
+- **Benchmark de memoria tras búsqueda (`bench_cli.c`):** mide y reporta explícitamente `After Search (list live)` antes de llamar a `search_client_clear(sc)` y medir `TOTAL After Search` con la barra cerrada.
+
+### Mejorado
+- **Auto-actualización (`updater.c/.h`, `app_window.c`, `i18n.c/.h`):**
+  - Limpieza automática al arrancar de carpetas temporales huérfanas `%TEMP%\niro_update_*` (excluyendo el PID actual y procesos vivos).
+  - Si `tar.exe` excede el tiempo de espera (30 s), se termina explícitamente con `TerminateProcess`.
+  - Nuevo indicador `is_repair` cuando faltan o están desfasados los binarios acompañantes de la misma versión, mostrando un diálogo de reparación dedicado en ES/EN.
+  - Extracción de notas de la versión (`body` del JSON de GitHub, truncadas a ~300 caracteres con `…` y limpieza UTF-8 segura) añadidas al diálogo de confirmación de actualización. Todos los enlaces permanecen apuntando a `Elnigro1553/niropdf`.
+- **Pruebas de regresión (`selftest_fuzz.c`):** 3 nuevas comprobaciones (limpieza de `%TEMP%\niro_update_*` huérfanos, miniatura de portada oscura y miniatura *fallback* con foto `64×64` bajo `/BM /Multiply`). **74/74 `[PASS]`** verificados en ASAN y Release (`niropdf.exe` **1.59 MB**, 7 DLLs).
+- Versionado unificado **`4.1.8` / `4.1.8.0`** en `src/version.h`, `src/app.manifest`, `installer/NiroPdfNative.iss`, `app.rc`, `fallback.rc`, `niro_sig.rc`, `README.md` y `CHANGELOG.md`.
+
 ## [4.1.0] — 2026-12-27 (`main` y `exp/v4` en `nonnezzz/niropdf`)
 
 ### Añadido

@@ -64,6 +64,16 @@ const uint8_t *fallback_client_render_band(
     float *out_bx1,
     float *out_by1);
 
+const uint8_t *fallback_client_render_thumb_ex(
+    FallbackClient *fc,
+    int32_t page_index,
+    int max_w,
+    int max_h,
+    int theme,
+    bool smart_dark,
+    int *out_w,
+    int *out_h);
+
 const uint8_t *fallback_client_render_thumb(
     FallbackClient *fc,
     int32_t page_index,

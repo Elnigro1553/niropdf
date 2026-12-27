@@ -608,6 +608,7 @@ void app_show_settings_dialog(AppState *app) {
                         app->auto_crop, app->smart_dark_mode, app->auto_check_updates };
     bool check_upd = false;
     if (settings_dialog_show(app->hwnd, &cur, app->available_update_tag, app->checking_update,
+                             app->update_checked_once,
                              app->ui_font, app->dpi_scale, &check_upd)) {
         app_apply_settings(app, &cur);
         if (check_upd && !app->checking_update && !app->applying_update) {

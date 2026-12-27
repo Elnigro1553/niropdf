@@ -736,7 +736,9 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE hPrev, LPWSTR lpCmd, int nShow) {
                 purge_caches(&w);
             }
         } else if (req.cmd == FB_CMD_RENDER_THUMB) {
-            int max_w = req.a, max_h = req.b, theme = req.c;
+            int max_w = req.a, max_h = req.b;
+            int theme = req.c & 3;
+            bool smart_dark = ((req.c >> 8) & 1) != 0;
             if (max_w > 0 && max_h > 0 && ensure_dl(&w, req.page_index, false)) {
                 fz_rect r = w.dl_raw_bounds;
                 float pw = r.x1 - r.x0, ph = r.y1 - r.y0;
@@ -748,24 +750,34 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE hPrev, LPWSTR lpCmd, int nShow) {
                     size_t need = (size_t)tw * (size_t)th * 4;
                     if (map_shm(&w, req.handle_val, need)) {
                         fz_irect bbox = { 0, 0, tw, th };
-                        fz_pixmap *pix = NULL; fz_device *dev = NULL;
+                        fz_pixmap *pix = NULL; fz_device *inner = NULL; fz_device *dev = NULL;
                         fz_try(w.ctx) {
                             pix = fz_new_pixmap_with_bbox_and_data(w.ctx, fz_device_bgr(w.ctx), bbox, NULL, 1, w.shm_ptr);
                             fz_clear_pixmap_with_value(w.ctx, pix, 255);
                             fz_matrix ctm = fz_pre_translate(fz_scale(scale, scale), -r.x0, -r.y0);
-                            dev = fz_new_draw_device(w.ctx, ctm, pix);
-                            fz_run_display_list(w.ctx, w.dl, dev, fz_identity, fz_infinite_rect, NULL);
+                            inner = fz_new_draw_device(w.ctx, fz_identity, pix);
+                            bool use_sdd = (theme == 2 && smart_dark);
+                            if (use_sdd) {
+                                dev = sdd_new_device(w.ctx, inner, tw, th);
+                                inner = NULL;
+                            } else {
+                                dev = inner;
+                                inner = NULL;
+                            }
+                            fz_rect clip_r = { 0.0f, 0.0f, (float)tw, (float)th };
+                            fz_run_display_list(w.ctx, w.dl, dev, ctm, clip_r, NULL);
                             fz_close_device(w.ctx, dev);
+                            if (use_sdd) sdd_apply_tags((const SmartDarkDev *)dev, w.shm_ptr, pix->stride);
                             resp.status = 0; resp.a = tw; resp.b = th;
                         }
-                        fz_always(w.ctx) { fz_drop_device(w.ctx, dev); fz_drop_pixmap(w.ctx, pix); }
+                        fz_always(w.ctx) { fz_drop_device(w.ctx, dev); fz_drop_device(w.ctx, inner); fz_drop_pixmap(w.ctx, pix); }
                         fz_catch(w.ctx) { resp.status = -1; }
                         if (resp.status == 0 && theme != 0) {
-                            bool keep_dark = (theme == 2 && is_dark_page_bgra(w.shm_ptr, tw, 0, 0, tw, th));
+                            bool keep_dark = (theme == 2 && smart_dark && is_dark_page_bgra(w.shm_ptr, tw, 0, 0, tw, th));
                             if (keep_dark) {
                                 for (int i = 3; i < tw * th * 4; i += 4) w.shm_ptr[i] = 255;
                             } else {
-                                apply_theme_sse2(w.shm_ptr, tw * th, theme, true);
+                                apply_theme_sse2(w.shm_ptr, tw * th, theme, smart_dark);
                             }
                         }
                         purge_caches(&w);

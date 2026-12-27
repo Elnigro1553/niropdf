@@ -296,6 +296,36 @@ void app_save_settings(const AppState *app) {
     storage_save_settings(&s);
 }
 
+static void rebuild_viewport_after_crop(AppState *app) {
+    pdf_engine_set_auto_crop(app->engine, app->auto_crop);
+    if (!app_has_doc(app)) return;
+    float p0w = 612.0f, p0h = 792.0f;
+    pdf_engine_get_page_size(app->engine, 0, &p0w, &p0h);
+    int32_t pc = app->viewport.page_count;
+    viewport_free(&app->viewport);
+    viewport_init(&app->viewport, pc, p0w, p0h);
+    viewport_set_rotation(&app->viewport, app->rotation_steps);
+    if (app->view_mode == VIEW_TWO_PAGE) {
+        int32_t lidx = -1, ridx = -1;
+        pdf_engine_two_page_spread(app->current_page, pc, &lidx, &ridx);
+        float rw = 0.0f, rh = 0.0f;
+        if (lidx >= 0 && pdf_engine_get_page_size(app->engine, lidx, &rw, &rh))
+            viewport_update_page_size(&app->viewport, lidx, rw, rh);
+        if (ridx >= 0 && pdf_engine_get_page_size(app->engine, ridx, &rw, &rh))
+            viewport_update_page_size(&app->viewport, ridx, rw, rh);
+    } else {
+        float rw = 0.0f, rh = 0.0f;
+        if (pdf_engine_get_page_size(app->engine, app->current_page, &rw, &rh))
+            viewport_update_page_size(&app->viewport, app->current_page, rw, rh);
+    }
+    app_compute_effective_zoom(app);
+    app_update_scrollbars(app);
+    app_sync_page_box_and_title(app);
+    sidebar_invalidate_thumbs(app->sidebar);
+    app_invalidate_viewport(app);
+    app_invalidate_statusbar(app);
+}
+
 void app_apply_settings(AppState *app, const AppSettings *next) {
     if (!app || !next) return;
     bool lang_changed = (next->language != i18n_get_setting());
@@ -327,20 +357,16 @@ void app_apply_settings(AppState *app, const AppSettings *next) {
     }
     if (crop_changed) {
         app->auto_crop = next->auto_crop;
-        pdf_engine_set_auto_crop(app->engine, app->auto_crop);
+        rebuild_viewport_after_crop(app);
     }
     if (view_changed) {
         app_set_view_mode(app, next->view_mode);
+    } else {
+        app_save_settings(app);
     }
-    app_save_settings(app);
-    if (app_has_doc(app) && (crop_changed || dark_changed || theme_changed)) {
-        if (crop_changed) {
-            app->auto_crop = !app->auto_crop; /* toggle back once to reuse rebuild helper */
-            app_toggle_auto_crop(app);
-        } else {
-            sidebar_invalidate_thumbs(app->sidebar);
-            app_invalidate_viewport(app);
-        }
+    if (app_has_doc(app) && !crop_changed && (dark_changed || theme_changed)) {
+        sidebar_invalidate_thumbs(app->sidebar);
+        app_invalidate_viewport(app);
     }
     app_update_controls_state(app);
     InvalidateRect(app->hwnd, NULL, FALSE);
@@ -892,34 +918,7 @@ void app_set_view_mode(AppState *app, ViewMode mode) {
 void app_toggle_auto_crop(AppState *app) {
     app->auto_crop = !app->auto_crop;
     app_save_settings(app);
-    pdf_engine_set_auto_crop(app->engine, app->auto_crop);
-    if (app_has_doc(app)) {
-        float p0w = 612.0f, p0h = 792.0f;
-        pdf_engine_get_page_size(app->engine, 0, &p0w, &p0h);
-        int32_t pc = app->viewport.page_count;
-        viewport_free(&app->viewport);
-        viewport_init(&app->viewport, pc, p0w, p0h);
-        viewport_set_rotation(&app->viewport, app->rotation_steps);
-        if (app->view_mode == VIEW_TWO_PAGE) {
-            int32_t lidx = -1, ridx = -1;
-            pdf_engine_two_page_spread(app->current_page, pc, &lidx, &ridx);
-            float rw = 0.0f, rh = 0.0f;
-            if (lidx >= 0 && pdf_engine_get_page_size(app->engine, lidx, &rw, &rh))
-                viewport_update_page_size(&app->viewport, lidx, rw, rh);
-            if (ridx >= 0 && pdf_engine_get_page_size(app->engine, ridx, &rw, &rh))
-                viewport_update_page_size(&app->viewport, ridx, rw, rh);
-        } else {
-            float rw = 0.0f, rh = 0.0f;
-            if (pdf_engine_get_page_size(app->engine, app->current_page, &rw, &rh))
-                viewport_update_page_size(&app->viewport, app->current_page, rw, rh);
-        }
-        app_compute_effective_zoom(app);
-        app_update_scrollbars(app);
-        app_sync_page_box_and_title(app);
-        sidebar_invalidate_thumbs(app->sidebar);
-        app_invalidate_viewport(app);
-        app_invalidate_statusbar(app);
-    }
+    rebuild_viewport_after_crop(app);
 }
 
 void app_toggle_smart_dark_mode(AppState *app) {

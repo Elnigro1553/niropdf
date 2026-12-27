@@ -440,7 +440,41 @@ static DWORD WINAPI updater_thread_proc(LPVOID param) {
     res->ok = true;
     int cmp = compare_semver(tag_u8, NIRO_VERSION_STR_A);
     bool install_ok = updater_is_install_complete_in_dir(NULL, NIRO_VER_MAJOR, NIRO_VER_MINOR, NIRO_VER_PATCH);
-    res->has_update = (cmp > 0) || (!install_ok && cmp >= 0);
+    res->is_repair = (!install_ok && cmp == 0);
+    res->has_update = (cmp > 0) || res->is_repair;
+
+    char notes_u8[640] = {0};
+    if (extract_json_string((const char *)body, "body", notes_u8, sizeof(notes_u8)) && notes_u8[0]) {
+        size_t bl = strlen(notes_u8);
+        if (bl >= sizeof(notes_u8) - 2) {
+            size_t back = bl;
+            while (back > 0 && ((uint8_t)notes_u8[back - 1] & 0xC0) == 0x80) back--;
+            if (back > 0 && ((uint8_t)notes_u8[back - 1] & 0x80) != 0) notes_u8[back - 1] = '\0';
+        }
+        wchar_t *nw = niro_utf8_to_wide(notes_u8);
+        if (nw) {
+            size_t o = 0;
+            const wchar_t *p = nw;
+            while (*p == L' ' || *p == L'\t' || *p == L'\r' || *p == L'\n') p++;
+            while (*p && o < 300) {
+                if (*p == L'\r') { p++; continue; }
+                res->release_notes[o++] = *p++;
+            }
+            bool truncated = (*p != L'\0') || (bl >= sizeof(notes_u8) - 2);
+            while (o > 0 && (res->release_notes[o - 1] == L' ' || res->release_notes[o - 1] == L'\t' || res->release_notes[o - 1] == L'\n')) o--;
+            if (truncated && o > 0) {
+                if (o >= 299) {
+                    size_t sp = o;
+                    while (sp > 200 && res->release_notes[sp - 1] != L' ' && res->release_notes[sp - 1] != L'\n') sp--;
+                    if (sp > 200) o = sp - 1;
+                }
+                while (o > 0 && (res->release_notes[o - 1] == L' ' || res->release_notes[o - 1] == L'\n')) o--;
+                res->release_notes[o++] = L'…';
+            }
+            res->release_notes[o] = L'\0';
+            free(nw);
+        }
+    }
 
 done:
     free(body);
@@ -666,8 +700,14 @@ static DWORD WINAPI updater_apply_proc(LPVOID param) {
         wcscpy_s(ar->error_msg, 256, L"No se pudo extraer el paquete ZIP.");
         goto done;
     }
-    WaitForSingleObject(pi.hProcess, 30000);
-    DWORD tcode = 1; GetExitCodeProcess(pi.hProcess, &tcode);
+    DWORD wr_t = WaitForSingleObject(pi.hProcess, 30000);
+    DWORD tcode = 1;
+    if (wr_t == WAIT_TIMEOUT) {
+        TerminateProcess(pi.hProcess, 1);
+        WaitForSingleObject(pi.hProcess, 2000);
+    } else {
+        GetExitCodeProcess(pi.hProcess, &tcode);
+    }
     CloseHandle(pi.hThread); CloseHandle(pi.hProcess);
     if (tcode != 0) { wcscpy_s(ar->error_msg, 256, L"Error al descomprimir la actualizacion."); goto done; }
 
@@ -776,9 +816,62 @@ done:
     return 0;
 }
 
+static void delete_dir_files_shallow(const wchar_t *dir) {
+    wchar_t pat[MAX_PATH * 2];
+    swprintf_s(pat, MAX_PATH * 2, L"%s\\*", dir);
+    WIN32_FIND_DATAW fd;
+    HANDLE hf = FindFirstFileW(pat, &fd);
+    if (hf == INVALID_HANDLE_VALUE) return;
+    do {
+        if (wcscmp(fd.cFileName, L".") == 0 || wcscmp(fd.cFileName, L"..") == 0) continue;
+        if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) continue;
+        wchar_t fp[MAX_PATH * 2];
+        swprintf_s(fp, MAX_PATH * 2, L"%s\\%s", dir, fd.cFileName);
+        DeleteFileW(fp);
+    } while (FindNextFileW(hf, &fd));
+    FindClose(hf);
+}
+
+static void cleanup_orphan_update_temp_dirs(void) {
+    wchar_t tmp[MAX_PATH] = {0}, pat[MAX_PATH * 2];
+    DWORD tn = GetTempPathW(MAX_PATH, tmp);
+    if (tn == 0 || tn >= MAX_PATH) return;
+    swprintf_s(pat, MAX_PATH * 2, L"%sniro_update_*", tmp);
+    DWORD self_pid = GetCurrentProcessId();
+    WIN32_FIND_DATAW fd;
+    HANDLE hf = FindFirstFileW(pat, &fd);
+    if (hf == INVALID_HANDLE_VALUE) return;
+    do {
+        if (!(fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)) continue;
+        const wchar_t *digits = fd.cFileName + 12; /* after "niro_update_" */
+        if (!digits[0]) continue;
+        wchar_t *endp = NULL;
+        unsigned long pid = wcstoul(digits, &endp, 10);
+        if (!endp || *endp != L'\0' || pid == 0 || (DWORD)pid == self_pid) continue;
+        HANDLE hp = OpenProcess(SYNCHRONIZE, FALSE, (DWORD)pid);
+        if (hp) {
+            DWORD wr = WaitForSingleObject(hp, 0);
+            CloseHandle(hp);
+            if (wr == WAIT_TIMEOUT) continue;
+        } else if (GetLastError() == ERROR_ACCESS_DENIED) {
+            continue;
+        }
+        wchar_t sub[MAX_PATH * 2], sdir[MAX_PATH * 2];
+        swprintf_s(sub, MAX_PATH * 2, L"%s%s", tmp, fd.cFileName);
+        swprintf_s(sdir, MAX_PATH * 2, L"%s\\stage", sub);
+        delete_dir_files_shallow(sdir);
+        RemoveDirectoryW(sdir);
+        delete_dir_files_shallow(sub);
+        RemoveDirectoryW(sub);
+    } while (FindNextFileW(hf, &fd));
+    FindClose(hf);
+}
+
 void updater_recover_leftovers_in_dir(const wchar_t *app_dir_or_null) {
+    bool is_default_dir = (!app_dir_or_null || !app_dir_or_null[0]);
+    if (is_default_dir) cleanup_orphan_update_temp_dirs();
     wchar_t dir[MAX_PATH * 2] = {0};
-    if (app_dir_or_null && app_dir_or_null[0]) {
+    if (!is_default_dir) {
         wcsncpy_s(dir, MAX_PATH * 2, app_dir_or_null, _TRUNCATE);
     } else {
         DWORD n = GetModuleFileNameW(NULL, dir, MAX_PATH * 2);
