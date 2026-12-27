@@ -554,54 +554,81 @@ static void fill_current_path(NrCtx *ctx, bool even_odd) {
     if (y1 > gs->clip_y1) y1 = gs->clip_y1;
     if (y0 >= y1) return;
 
+    int x0 = (int)floorf(min_x);
+    int x1 = (int)ceilf(max_x);
+    if (x0 < gs->clip_x0) x0 = gs->clip_x0;
+    if (x1 > gs->clip_x1) x1 = gs->clip_x1;
+    if (x0 >= x1) return;
+
+    /* 4x vertical supersampling in 256-pixel stack tiles (0 heap allocs) */
     float xs[256];
     int dirs[256];
+    uint8_t cov[256];
     for (int y = y0; y < y1; y++) {
-        float sy = (float)y + 0.5f;
-        int nx = 0;
-        for (int si = 0; si < ctx->sp_cnt; si++) {
-            NrSubpath sp = ctx->subpaths[si];
-            if (sp.count < 2) continue;
-            int n = sp.count;
-            for (int k = 0; k < n; k++) {
-                NrPt a = ctx->path_pts[sp.start + k];
-                NrPt b = ctx->path_pts[sp.start + ((k + 1) % n)];
-                if ((a.y <= sy && b.y > sy) || (b.y <= sy && a.y > sy)) {
-                    float t = (sy - a.y) / (b.y - a.y);
-                    float ix = a.x + t * (b.x - a.x);
-                    if (nx < 256) {
-                        xs[nx] = ix;
-                        dirs[nx] = (b.y > a.y) ? 1 : -1;
-                        nx++;
+        for (int tx0 = x0; tx0 < x1; tx0 += 256) {
+            int tx1 = tx0 + 256;
+            if (tx1 > x1) tx1 = x1;
+            int tw = tx1 - tx0;
+            memset(cov, 0, (size_t)tw);
+            bool any_hit = false;
+
+            for (int sub = 0; sub < 4; sub++) {
+                float sy = (float)y + ((float)sub + 0.5f) * 0.25f;
+                int nx = 0;
+                for (int si = 0; si < ctx->sp_cnt; si++) {
+                    NrSubpath sp = ctx->subpaths[si];
+                    if (sp.count < 2) continue;
+                    int n = sp.count;
+                    for (int k = 0; k < n; k++) {
+                        NrPt a = ctx->path_pts[sp.start + k];
+                        NrPt b = ctx->path_pts[sp.start + ((k + 1) % n)];
+                        if ((a.y <= sy && b.y > sy) || (b.y <= sy && a.y > sy)) {
+                            float t = (sy - a.y) / (b.y - a.y);
+                            float ix = a.x + t * (b.x - a.x);
+                            if (nx < 256) {
+                                xs[nx] = ix;
+                                dirs[nx] = (b.y > a.y) ? 1 : -1;
+                                nx++;
+                            }
+                        }
+                    }
+                }
+                for (int i = 1; i < nx; i++) {
+                    float tx = xs[i]; int td = dirs[i]; int j = i - 1;
+                    while (j >= 0 && xs[j] > tx) { xs[j + 1] = xs[j]; dirs[j + 1] = dirs[j]; j--; }
+                    xs[j + 1] = tx; dirs[j + 1] = td;
+                }
+                if (even_odd) {
+                    for (int i = 0; i + 1 < nx; i += 2) {
+                        int lx = (int)floorf(xs[i] + 0.5f);
+                        int rx = (int)floorf(xs[i + 1] + 0.5f);
+                        if (lx < tx0) lx = tx0;
+                        if (rx > tx1) rx = tx1;
+                        if (lx < rx) any_hit = true;
+                        for (int px = lx; px < rx; px++) cov[px - tx0]++;
+                    }
+                } else {
+                    int wind = 0;
+                    for (int i = 0; i + 1 < nx; i++) {
+                        wind += dirs[i];
+                        if (wind != 0) {
+                            int lx = (int)floorf(xs[i] + 0.5f);
+                            int rx = (int)floorf(xs[i + 1] + 0.5f);
+                            if (lx < tx0) lx = tx0;
+                            if (rx > tx1) rx = tx1;
+                            if (lx < rx) any_hit = true;
+                            for (int px = lx; px < rx; px++) cov[px - tx0]++;
+                        }
                     }
                 }
             }
-        }
-        /* Insertion sort crossings by x */
-        for (int i = 1; i < nx; i++) {
-            float tx = xs[i]; int td = dirs[i]; int j = i - 1;
-            while (j >= 0 && xs[j] > tx) { xs[j + 1] = xs[j]; dirs[j + 1] = dirs[j]; j--; }
-            xs[j + 1] = tx; dirs[j + 1] = td;
-        }
-        if (even_odd) {
-            for (int i = 0; i + 1 < nx; i += 2) {
-                int lx = (int)floorf(xs[i] + 0.5f);
-                int rx = (int)floorf(xs[i + 1] + 0.5f);
-                if (lx < gs->clip_x0) lx = gs->clip_x0;
-                if (rx > gs->clip_x1) rx = gs->clip_x1;
-                fill_span_bgra(ctx->bits, ctx->buf_w, ctx->buf_h, lx, rx, y, gs->fill.r, gs->fill.g, gs->fill.b, gs->fill_alpha);
-            }
-        } else {
-            int wind = 0;
-            for (int i = 0; i + 1 < nx; i++) {
-                wind += dirs[i];
-                if (wind != 0) {
-                    int lx = (int)floorf(xs[i] + 0.5f);
-                    int rx = (int)floorf(xs[i + 1] + 0.5f);
-                    if (lx < gs->clip_x0) lx = gs->clip_x0;
-                    if (rx > gs->clip_x1) rx = gs->clip_x1;
-                    fill_span_bgra(ctx->bits, ctx->buf_w, ctx->buf_h, lx, rx, y, gs->fill.r, gs->fill.g, gs->fill.b, gs->fill_alpha);
-                }
+            if (!any_hit) continue;
+            uint32_t fa = (uint32_t)gs->fill_alpha;
+            for (int i = 0; i < tw; i++) {
+                uint8_t c = cov[i];
+                if (c == 0) continue;
+                uint8_t a = (c == 4) ? gs->fill_alpha : (uint8_t)(((uint32_t)c * fa + 2u) / 4u);
+                blend_px_bgra(ctx->bits, ctx->buf_w, ctx->buf_h, tx0 + i, y, gs->fill.r, gs->fill.g, gs->fill.b, a);
             }
         }
     }
@@ -1547,6 +1574,142 @@ static void exec_stream(NrCtx *ctx, const uint8_t *data, size_t len, const NrRes
     }
 }
 
+/* --- Visible /Annots appearance stream (/AP /N) renderer (PDF 1.7 §12.5.5) --- */
+
+static void render_page_annotations(NrCtx *ctx, const NrResMap *page_res) {
+    if (!ctx || ctx->bail) return;
+    HANDLE heap = ctx->rs->ft_heap;
+    NiroBuf pb = {0}, ab = {0}, eb = {0}, apb = {0}, nb = {0}, xd = {0}, rb = {0};
+    niro_buf_init_heap(&pb, heap);
+    niro_buf_init_heap(&ab, heap);
+    niro_buf_init_heap(&eb, heap);
+    niro_buf_init_heap(&apb, heap);
+    niro_buf_init_heap(&nb, heap);
+    niro_buf_init_heap(&xd, heap);
+    niro_buf_init_heap(&rb, heap);
+
+    NiroSpan pbody = {0}, av = {0}, arr = {0};
+    if (!niro_core_get_obj(ctx->doc, ctx->pinfo.obj_num, &pb, &pbody) ||
+        !niro_pdf_dict_get(pbody, "Annots", &av) ||
+        !niro_core_resolve_val(ctx->doc, av, &ab, &arr) ||
+        arr.len == 0 || arr.ptr[0] != '[') {
+        goto done;
+    }
+
+    NiroSpan ac = arr, elem = {0};
+    while (!ctx->bail && niro_pdf_array_next(&ac, &elem)) {
+        NiroSpan adict = {0}, fv = {0}, rv = {0}, apv = {0}, apd = {0}, nv = {0};
+        if (!niro_core_resolve_val(ctx->doc, elem, &eb, &adict)) continue;
+        /* Quickly skip /Link annotations without /AP */
+        if (!niro_pdf_dict_get(adict, "AP", &apv)) continue;
+        int64_t flags = 0;
+        if (niro_pdf_dict_get(adict, "F", &fv) && niro_pdf_parse_int(fv, &flags, NULL)) {
+            if (flags & (0x02 | 0x20)) continue; /* Hidden or NoView */
+        }
+        NiroRectF rect = {0};
+        if (!niro_pdf_dict_get(adict, "Rect", &rv) || !niro_pdf_parse_rect(rv, &rect)) continue;
+        double rx0 = rect.x0 < rect.x1 ? rect.x0 : rect.x1;
+        double rx1 = rect.x0 < rect.x1 ? rect.x1 : rect.x0;
+        double ry0 = rect.y0 < rect.y1 ? rect.y0 : rect.y1;
+        double ry1 = rect.y0 < rect.y1 ? rect.y1 : rect.y0;
+        double rw = rx1 - rx0, rh = ry1 - ry0;
+        if (rw < 0.5 || rh < 0.5) continue;
+
+        if (!niro_core_resolve_val(ctx->doc, apv, &apb, &apd)) continue;
+        if (!niro_pdf_dict_get(apd, "N", &nv)) continue;
+
+        NiroSpan nbody = {0};
+        if (!niro_core_resolve_val(ctx->doc, nv, &nb, &nbody)) continue;
+        NiroSpan sdict = {0}, sraw = {0};
+        if (!niro_core_read_stream(ctx->doc, nbody, &sdict, &sraw, NULL)) {
+            /* Sub-dictionary of appearance states keyed by /AS */
+            NiroSpan asv = {0}, state_ref = {0};
+            char as_name[64] = {0};
+            if (!niro_pdf_dict_get(adict, "AS", &asv) ||
+                !niro_pdf_parse_name(asv, as_name, sizeof(as_name), NULL) ||
+                !niro_pdf_dict_get(nbody, as_name, &state_ref)) continue;
+            NiroBuf sb2 = {0}; niro_buf_init_heap(&sb2, heap);
+            NiroSpan sbody2 = {0};
+            bool got_st = niro_core_resolve_val(ctx->doc, state_ref, &sb2, &sbody2) &&
+                          niro_core_read_stream(ctx->doc, sbody2, &sdict, &sraw, NULL);
+            if (!got_st) { niro_buf_free(&sb2); continue; }
+            niro_buf_reset(&xd);
+            if (!niro_core_decompress_stream_z(ctx->doc, sdict, sraw, &xd, ctx->rs->ic)) {
+                niro_buf_free(&sb2); continue;
+            }
+            /* Execute state stream below using sb2 kept alive */
+            double fm_arr[6] = {1, 0, 0, 1, 0, 0};
+            NiroSpan mv = {0};
+            if (niro_pdf_dict_get(sdict, "Matrix", &mv)) parse_num_array(ctx->doc, mv, heap, fm_arr, 6);
+            NrMat fm = { fm_arr[0], fm_arr[1], fm_arr[2], fm_arr[3], fm_arr[4], fm_arr[5] };
+            double bbox[4] = {0, 0, rw, rh};
+            NiroSpan bbv = {0};
+            if (niro_pdf_dict_get(sdict, "BBox", &bbv)) parse_num_array(ctx->doc, bbv, heap, bbox, 4);
+            double tx0, ty0, tx1, ty1, tx2, ty2, tx3, ty3;
+            nr_pt(fm, bbox[0], bbox[1], &tx0, &ty0); nr_pt(fm, bbox[2], bbox[1], &tx1, &ty1);
+            nr_pt(fm, bbox[0], bbox[3], &tx2, &ty2); nr_pt(fm, bbox[2], bbox[3], &tx3, &ty3);
+            double bx0 = fmin(fmin(tx0, tx1), fmin(tx2, tx3));
+            double bx1 = fmax(fmax(tx0, tx1), fmax(tx2, tx3));
+            double by0 = fmin(fmin(ty0, ty1), fmin(ty2, ty3));
+            double by1 = fmax(fmax(ty0, ty1), fmax(ty2, ty3));
+            double bw = bx1 - bx0, bh = by1 - by0;
+            if (bw > 1e-4 && bh > 1e-4 && ctx->gs_top < NR_MAX_GS_STACK - 1) {
+                double sx = rw / bw, sy = rh / bh;
+                NrMat fit = { sx, 0, 0, sy, rx0 - bx0 * sx, ry0 - by0 * sy };
+                ctx->gs[ctx->gs_top + 1] = ctx->gs[ctx->gs_top];
+                ctx->gs_top++;
+                ctx->gs[ctx->gs_top].ctm = nr_mul(nr_mul(fm, fit), ctx->gs[ctx->gs_top].ctm);
+                NrResMap a_res = *page_res;
+                NiroSpan rsv = {0}, rsd = {0};
+                if (niro_pdf_dict_get(sdict, "Resources", &rsv) && niro_core_resolve_val(ctx->doc, rsv, &rb, &rsd)) {
+                    parse_nr_res(ctx->doc, rsd, &a_res);
+                }
+                exec_stream(ctx, xd.data, xd.len, &a_res, 1);
+                ctx->gs_top--;
+            }
+            niro_buf_free(&sb2);
+            continue;
+        }
+
+        niro_buf_reset(&xd);
+        if (!niro_core_decompress_stream_z(ctx->doc, sdict, sraw, &xd, ctx->rs->ic)) continue;
+
+        double fm_arr[6] = {1, 0, 0, 1, 0, 0};
+        NiroSpan mv = {0};
+        if (niro_pdf_dict_get(sdict, "Matrix", &mv)) parse_num_array(ctx->doc, mv, heap, fm_arr, 6);
+        NrMat fm = { fm_arr[0], fm_arr[1], fm_arr[2], fm_arr[3], fm_arr[4], fm_arr[5] };
+        double bbox[4] = {0, 0, rw, rh};
+        NiroSpan bbv = {0};
+        if (niro_pdf_dict_get(sdict, "BBox", &bbv)) parse_num_array(ctx->doc, bbv, heap, bbox, 4);
+        double tx0, ty0, tx1, ty1, tx2, ty2, tx3, ty3;
+        nr_pt(fm, bbox[0], bbox[1], &tx0, &ty0); nr_pt(fm, bbox[2], bbox[1], &tx1, &ty1);
+        nr_pt(fm, bbox[0], bbox[3], &tx2, &ty2); nr_pt(fm, bbox[2], bbox[3], &tx3, &ty3);
+        double bx0 = fmin(fmin(tx0, tx1), fmin(tx2, tx3));
+        double bx1 = fmax(fmax(tx0, tx1), fmax(tx2, tx3));
+        double by0 = fmin(fmin(ty0, ty1), fmin(ty2, ty3));
+        double by1 = fmax(fmax(ty0, ty1), fmax(ty2, ty3));
+        double bw = bx1 - bx0, bh = by1 - by0;
+        if (bw > 1e-4 && bh > 1e-4 && ctx->gs_top < NR_MAX_GS_STACK - 1) {
+            double sx = rw / bw, sy = rh / bh;
+            NrMat fit = { sx, 0, 0, sy, rx0 - bx0 * sx, ry0 - by0 * sy };
+            ctx->gs[ctx->gs_top + 1] = ctx->gs[ctx->gs_top];
+            ctx->gs_top++;
+            ctx->gs[ctx->gs_top].ctm = nr_mul(nr_mul(fm, fit), ctx->gs[ctx->gs_top].ctm);
+            NrResMap a_res = *page_res;
+            NiroSpan rsv = {0}, rsd = {0};
+            if (niro_pdf_dict_get(sdict, "Resources", &rsv) && niro_core_resolve_val(ctx->doc, rsv, &rb, &rsd)) {
+                parse_nr_res(ctx->doc, rsd, &a_res);
+            }
+            exec_stream(ctx, xd.data, xd.len, &a_res, 1);
+            ctx->gs_top--;
+        }
+    }
+
+done:
+    niro_buf_free(&rb); niro_buf_free(&xd); niro_buf_free(&nb);
+    niro_buf_free(&apb); niro_buf_free(&eb); niro_buf_free(&ab); niro_buf_free(&pb);
+}
+
 static NrMat build_pdf_to_pixel_mat(NiroRectF crop, int rot_steps, double px_per_pt, double origin_x, double origin_y) {
     /* 1. PDF user space (Y-up) -> top-down crop-relative coords */
     NrMat m = { 1, 0, 0, -1, -crop.x0, crop.y1 };
@@ -1634,6 +1797,7 @@ NiroRenderStatus niro_render_page_to_bgra(
     if (rs->content_buf.len > 0) {
         exec_stream(&ctx, rs->content_buf.data, rs->content_buf.len, &res, 0);
     }
+    if (!ctx.bail) render_page_annotations(&ctx, &res);
     return ctx.bail ? NIRO_RENDER_NEEDS_FALLBACK : NIRO_RENDER_OK;
 }
 
@@ -1676,6 +1840,7 @@ NiroRenderStatus niro_render_compute_ink_bbox(
     if (rs->content_buf.len > 0) {
         exec_stream(&ctx, rs->content_buf.data, rs->content_buf.len, &res, 0);
     }
+    if (!ctx.bail) render_page_annotations(&ctx, &res);
     if (ctx.bail || !ctx.has_ink) return NIRO_RENDER_NEEDS_FALLBACK;
     *out_ink = ctx.ink;
     return NIRO_RENDER_OK;

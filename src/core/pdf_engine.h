@@ -12,6 +12,12 @@ typedef struct PdfTextSelection {
     int32_t char_count;
 } PdfTextSelection;
 
+typedef struct PdfStudyHighlight {
+    int32_t page_index;
+    float x0, y0, x1, y1;
+    uint8_t color_id;
+} PdfStudyHighlight;
+
 typedef struct PdfPageChar {
     uint32_t norm_cp;
     uint32_t orig_cp;
@@ -49,6 +55,8 @@ void pdf_engine_trim_memory(PdfEngineState *eng);
 void pdf_engine_check_fallback_idle(PdfEngineState *eng, uint32_t idle_ms);
 void pdf_engine_get_mupdf_mem(const PdfEngineState *eng, size_t *live_kb, size_t *peak_kb);
 void pdf_engine_clear_interaction_cache(PdfEngineState *eng);
+void pdf_engine_set_study_highlights(PdfEngineState *eng, const PdfStudyHighlight *items, int32_t count);
+bool pdf_engine_get_selection_bounds(PdfEngineState *eng, const PdfTextSelection *sel, float *x0, float *y0, float *x1, float *y1);
 void pdf_engine_set_auto_crop(PdfEngineState *eng, bool enabled);
 bool pdf_engine_get_auto_crop(const PdfEngineState *eng);
 

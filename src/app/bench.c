@@ -208,6 +208,35 @@ static bool create_unicode_tounicode_pdf(const wchar_t *path_w) {
     return write_objs_pdf(path_w, objs, 6);
 }
 
+static bool create_annot_ap_pdf(const wchar_t *path_w) {
+    const char *ap_cs = "1 0 0 rg 0 0 100 50 re f";
+    char apobj[256];
+    snprintf(apobj, sizeof(apobj),
+        "<< /Type /XObject /Subtype /Form /BBox [0 0 100 50] /Length %zu >>\nstream\n%s\nendstream",
+        strlen(ap_cs), ap_cs);
+    const char *objs[5] = {
+        "<< /Type /Catalog /Pages 2 0 R >>",
+        "<< /Type /Pages /Count 1 /Kids [ 3 0 R ] >>",
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Annots [ 4 0 R ] >>",
+        "<< /Type /Annot /Subtype /FreeText /Rect [40 80 140 130] /F 4 /AP << /N 5 0 R >> >>",
+        apobj
+    };
+    return write_objs_pdf(path_w, objs, 5);
+}
+
+static bool create_aa_triangle_pdf(const wchar_t *path_w) {
+    const char *cs = "0 g 20 20 m 180 160 l 20 160 l h f";
+    char cobj[256];
+    snprintf(cobj, sizeof(cobj), "<< /Length %zu >>\nstream\n%s\nendstream", strlen(cs), cs);
+    const char *objs[4] = {
+        "<< /Type /Catalog /Pages 2 0 R >>",
+        "<< /Type /Pages /Count 1 /Kids [ 3 0 R ] >>",
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Contents 4 0 R >>",
+        cobj
+    };
+    return write_objs_pdf(path_w, objs, 4);
+}
+
 static void delete_dir_contents(const wchar_t *dir) {
     wchar_t pat[MAX_PATH * 2];
     swprintf(pat, MAX_PATH * 2, L"%s\\*", dir);
@@ -705,6 +734,87 @@ int run_selftest(void) {
             uni_ok = (m1 == 1 && m2 == 1 && m3 == 1);
         }
         ST_CHECK(uni_ok, "multilingual Unicode /ToUnicode search (Spanish + Greek + Cyrillic)");
+
+        /* 7. storage notes.json round-trip */
+        {
+            StudyNote n_in[2];
+            memset(n_in, 0, sizeof(n_in));
+            n_in[0].page_index = 2; n_in[0].x0 = 10; n_in[0].y0 = 20; n_in[0].x1 = 120; n_in[0].y1 = 38; n_in[0].color_id = 1;
+            wcscpy_s(n_in[0].text, 256, L"Cita clave: \"Jesús\"");
+            n_in[1].page_index = 5; n_in[1].x0 = 15; n_in[1].y0 = 40; n_in[1].x1 = 90; n_in[1].y1 = 56; n_in[1].color_id = 0;
+            storage_save_notes(p_valid, n_in, 2);
+            StudyNote n_out[4];
+            int32_t nc = storage_load_notes(p_valid, n_out, 4);
+            storage_save_notes(p_valid, NULL, 0);
+            int32_t nc_after = storage_load_notes(p_valid, n_out, 4);
+            ST_CHECK(nc == 2 && n_out[0].page_index == 2 && n_out[0].color_id == 1 &&
+                     wcscmp(n_out[0].text, L"Cita clave: \"Jesús\"") == 0 && nc_after == 0,
+                     "storage notes.json round-trip");
+        }
+
+        /* 8. Native /Annots /AP /N appearance stream render (zero fallback) */
+        bool ap_ok = false;
+        wchar_t p_ap[MAX_PATH * 2];
+        swprintf(p_ap, MAX_PATH * 2, L"%s\\ap.pdf", test_dir);
+        if (create_annot_ap_pdf(p_ap) && pdf_engine_open_ex(e2, p_ap, NULL, &pc, &pw, &ph, &npw, err, 256)) {
+            ViewportLayout svp; viewport_init(&svp, pc, pw, ph);
+            int px0 = 0, py0 = 0, ppw = 0, pph = 0;
+            pdf_engine_single_page_layout(&svp, 0, 260, 260, 1.0, 24.0, 0.0, 0.0, &px0, &py0, &ppw, &pph, NULL, NULL);
+            BITMAPINFO bmi; memset(&bmi, 0, sizeof(bmi));
+            bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+            bmi.bmiHeader.biWidth = 260; bmi.bmiHeader.biHeight = -260;
+            bmi.bmiHeader.biPlanes = 1; bmi.bmiHeader.biBitCount = 32; bmi.bmiHeader.biCompression = BI_RGB;
+            void *sbits = NULL; HDC ssdc = GetDC(NULL);
+            HBITMAP sbmp = CreateDIBSection(ssdc, &bmi, DIB_RGB_COLORS, &sbits, NULL, 0);
+            HDC smdc = CreateCompatibleDC(ssdc);
+            if (sbmp && sbits && smdc) {
+                SelectObject(smdc, sbmp);
+                pdf_engine_paint_single_page(e2, smdc, 0, 260, 260, &svp, 0, 0, 0, 1.0, THEME_LIGHT, NULL, 0, -1, NULL);
+                const uint8_t *px = (const uint8_t *)sbits;
+                /* Rect [40 80 140 130] in 200x200 Y-up => Y-down [70..120], X [40..140] */
+                const uint8_t *pin = px + ((py0 + 95) * 260 + (px0 + 90)) * 4;
+                PdfEngineStats st_ap = {0}; pdf_engine_get_stats(e2, &st_ap);
+                ap_ok = (st_ap.fallback_pages_rendered == 0 && !st_ap.fallback_active &&
+                         pin[2] > 235 && pin[1] < 20 && pin[0] < 20);
+            }
+            if (smdc) DeleteDC(smdc); if (sbmp) DeleteObject(sbmp);
+            ReleaseDC(NULL, ssdc); viewport_free(&svp);
+            pdf_engine_close(e2);
+        }
+        ST_CHECK(ap_ok, "native /Annots /AP /N appearance stream render without fallback");
+
+        /* 9. Antialiased polygon fill produces smooth intermediate edge coverage */
+        bool aa_ok = false;
+        wchar_t p_aa[MAX_PATH * 2];
+        swprintf(p_aa, MAX_PATH * 2, L"%s\\aa.pdf", test_dir);
+        if (create_aa_triangle_pdf(p_aa) && pdf_engine_open_ex(e2, p_aa, NULL, &pc, &pw, &ph, &npw, err, 256)) {
+            ViewportLayout svp; viewport_init(&svp, pc, pw, ph);
+            BITMAPINFO bmi; memset(&bmi, 0, sizeof(bmi));
+            bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+            bmi.bmiHeader.biWidth = 260; bmi.bmiHeader.biHeight = -260;
+            bmi.bmiHeader.biPlanes = 1; bmi.bmiHeader.biBitCount = 32; bmi.bmiHeader.biCompression = BI_RGB;
+            void *sbits = NULL; HDC ssdc = GetDC(NULL);
+            HBITMAP sbmp = CreateDIBSection(ssdc, &bmi, DIB_RGB_COLORS, &sbits, NULL, 0);
+            HDC smdc = CreateCompatibleDC(ssdc);
+            if (sbmp && sbits && smdc) {
+                SelectObject(smdc, sbmp);
+                pdf_engine_paint_single_page(e2, smdc, 0, 260, 260, &svp, 0, 0, 0, 1.0, THEME_LIGHT, NULL, 0, -1, NULL);
+                const uint8_t *px = (const uint8_t *)sbits;
+                int gray_edges = 0;
+                for (int y = 30; y < 230; y++) {
+                    for (int x = 30; x < 230; x++) {
+                        const uint8_t *c = px + (y * 260 + x) * 4;
+                        if (c[0] == c[1] && c[1] == c[2] && c[0] >= 10 && c[0] <= 245) gray_edges++;
+                    }
+                }
+                PdfEngineStats st_aa = {0}; pdf_engine_get_stats(e2, &st_aa);
+                aa_ok = (st_aa.fallback_pages_rendered == 0 && !st_aa.fallback_active && gray_edges > 10);
+            }
+            if (smdc) DeleteDC(smdc); if (sbmp) DeleteObject(sbmp);
+            ReleaseDC(NULL, ssdc); viewport_free(&svp);
+            pdf_engine_close(e2);
+        }
+        ST_CHECK(aa_ok, "antialiased polygon fill produces smooth edge coverage");
 
         pdf_engine_destroy(e2);
     }

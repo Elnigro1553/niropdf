@@ -50,6 +50,9 @@
 #define IDM_PRINT           2010
 #define IDM_MODE_TWO_PAGE   2011
 #define IDM_AUTO_CROP       2012
+#define IDM_NOTE_ADD        2013
+#define IDM_NOTE_CLEAR_PAGE 2014
+#define IDM_REVEAL_FILE     2015
 #define IDM_AP_OPEN_BASE    2100
 #define IDM_AP_DEL_BASE     2200
 #define IDM_SESS_START_BASE 2300
@@ -168,6 +171,10 @@ typedef struct AppState {
     AppendixEntry appendices[NIRO_MAX_APPENDICES];
     int32_t appendix_count;
     AppendixWindow *appendix_win;
+
+    /* Lazy study notes/highlights for active document (NULL when 0 notes!) */
+    StudyNote *notes;
+    int32_t note_count;
 
     /* Reading sessions & timer */
     ReadingSessionPlan sessions[NIRO_MAX_SESSIONS];
@@ -783,6 +790,8 @@ static void save_open_tabs_session(const AppState *app) {
     storage_save_open_tabs(&ots);
 }
 
+static void load_notes_for_active_doc(AppState *app, const wchar_t *file_path);
+
 static void switch_to_tab(AppState *app, int32_t new_idx) {
     if (new_idx == app->tabs.active_index && (new_idx == -1 || pdf_engine_is_open(app->engine)))
         return;
@@ -802,6 +811,7 @@ static void switch_to_tab(AppState *app, int32_t new_idx) {
     /* Full hibernation of outgoing document => 0 RAM for inactive tabs */
     if (app->appendix_win) { appendix_win_close(app->appendix_win); app->appendix_win = NULL; }
     app->appendix_count = 0;
+    free(app->notes); app->notes = NULL; app->note_count = 0;
     pdf_engine_close(app->engine);
     sidebar_clear_document(app->sidebar);
     viewport_free(&app->viewport);
@@ -863,6 +873,7 @@ static void switch_to_tab(AppState *app, int32_t new_idx) {
 
     tab->page_count = pc;
     app->appendix_count = storage_load_appendices(tab->file_path, app->appendices, NIRO_MAX_APPENDICES);
+    load_notes_for_active_doc(app, tab->file_path);
     viewport_init(&app->viewport, pc, p0w, p0h);
     viewport_set_rotation(&app->viewport, tab->rotation_steps);
 
@@ -931,6 +942,7 @@ static void close_tab(AppState *app, int32_t idx) {
         search_client_clear(app->search);
         if (app->appendix_win) { appendix_win_close(app->appendix_win); app->appendix_win = NULL; }
         app->appendix_count = 0;
+        free(app->notes); app->notes = NULL; app->note_count = 0;
         pdf_engine_close(app->engine);
         sidebar_clear_document(app->sidebar);
         viewport_free(&app->viewport);
@@ -1261,6 +1273,88 @@ static bool hit_test_tabbar(AppState *app, int mx, int my, bool middle_click) {
 
 static int cmp_appendix(const void *a, const void *b) {
     return ((const AppendixEntry *)a)->start_page_index - ((const AppendixEntry *)b)->start_page_index;
+}
+
+static void sync_notes_to_engine(AppState *app) {
+    if (!app->notes || app->note_count <= 0) {
+        pdf_engine_set_study_highlights(app->engine, NULL, 0);
+        return;
+    }
+    PdfStudyHighlight *hl = (PdfStudyHighlight *)malloc((size_t)app->note_count * sizeof(PdfStudyHighlight));
+    if (!hl) return;
+    for (int32_t i = 0; i < app->note_count; i++) {
+        hl[i].page_index = app->notes[i].page_index;
+        hl[i].x0 = app->notes[i].x0; hl[i].y0 = app->notes[i].y0;
+        hl[i].x1 = app->notes[i].x1; hl[i].y1 = app->notes[i].y1;
+        hl[i].color_id = app->notes[i].color_id;
+    }
+    pdf_engine_set_study_highlights(app->engine, hl, app->note_count);
+    free(hl);
+}
+
+static void load_notes_for_active_doc(AppState *app, const wchar_t *file_path) {
+    free(app->notes); app->notes = NULL; app->note_count = 0;
+    StudyNote *tmp = (StudyNote *)calloc(NIRO_MAX_NOTES, sizeof(StudyNote));
+    if (!tmp) return;
+    int32_t n = storage_load_notes(file_path, tmp, NIRO_MAX_NOTES);
+    if (n > 0) {
+        app->notes = (StudyNote *)malloc((size_t)n * sizeof(StudyNote));
+        if (app->notes) {
+            memcpy(app->notes, tmp, (size_t)n * sizeof(StudyNote));
+            app->note_count = n;
+        }
+    }
+    free(tmp);
+    sync_notes_to_engine(app);
+}
+
+static void add_note_from_selection(AppState *app) {
+    if (!has_doc(app) || app->sel.char_count <= 0) return;
+    if (app->note_count >= NIRO_MAX_NOTES) return;
+    float x0 = 0, y0 = 0, x1 = 0, y1 = 0;
+    if (!pdf_engine_get_selection_bounds(app->engine, &app->sel, &x0, &y0, &x1, &y1)) return;
+    wchar_t label[128] = {0};
+    appendix_prompt_name(app->hwnd, app->sel.page_index + 1, L"", label, 128, app->theme, app->ui_font, app->dpi_scale);
+    StudyNote *nn = (StudyNote *)realloc(app->notes, (size_t)(app->note_count + 1) * sizeof(StudyNote));
+    if (!nn) return;
+    app->notes = nn;
+    StudyNote *sn = &app->notes[app->note_count++];
+    memset(sn, 0, sizeof(*sn));
+    sn->page_index = app->sel.page_index;
+    sn->x0 = x0; sn->y0 = y0; sn->x1 = x1; sn->y1 = y1;
+    sn->color_id = 0;
+    wcsncpy_s(sn->text, 256, label, _TRUNCATE);
+    storage_save_notes(pdf_engine_path(app->engine), app->notes, app->note_count);
+    sync_notes_to_engine(app);
+    clear_selection(app);
+    wcscpy_s(app->status_override, 256, i18n_tr(STR_STATUS_NOTE_SAVED));
+    invalidate_viewport(app);
+    invalidate_statusbar(app);
+}
+
+static void clear_notes_on_current_page(AppState *app) {
+    if (!has_doc(app) || !app->notes || app->note_count <= 0) return;
+    int32_t w = 0;
+    for (int32_t i = 0; i < app->note_count; i++) {
+        if (app->notes[i].page_index != app->current_page) app->notes[w++] = app->notes[i];
+    }
+    if (w == app->note_count) return;
+    app->note_count = w;
+    if (w == 0) { free(app->notes); app->notes = NULL; }
+    storage_save_notes(pdf_engine_path(app->engine), app->notes, app->note_count);
+    sync_notes_to_engine(app);
+    wcscpy_s(app->status_override, 256, i18n_tr(STR_STATUS_NOTES_CLEARED));
+    invalidate_viewport(app);
+    invalidate_statusbar(app);
+}
+
+static void reveal_active_file_in_explorer(AppState *app) {
+    if (!has_doc(app)) return;
+    const wchar_t *p = pdf_engine_path(app->engine);
+    if (!p || !p[0]) return;
+    wchar_t arg[MAX_PATH * 2 + 16];
+    swprintf(arg, MAX_PATH * 2 + 16, L"/select,\"%s\"", p);
+    ShellExecuteW(app->hwnd, L"open", L"explorer.exe", arg, NULL, SW_SHOWNORMAL);
 }
 
 static void mark_current_page_as_appendix(AppState *app) {
@@ -1684,9 +1778,19 @@ static void show_page_context_menu(AppState *app, int screen_x, int screen_y) {
     HMENU menu = CreatePopupMenu();
     if (app->sel.char_count > 0) {
         AppendMenuW(menu, MF_STRING, IDM_COPY_TEXT, i18n_tr(STR_CTX_COPY));
+        AppendMenuW(menu, MF_STRING, IDM_NOTE_ADD, i18n_tr(STR_CTX_ADD_NOTE));
+        AppendMenuW(menu, MF_SEPARATOR, 0, NULL);
+    }
+    bool page_has_notes = false;
+    for (int32_t i = 0; i < app->note_count; i++) {
+        if (app->notes && app->notes[i].page_index == app->current_page) { page_has_notes = true; break; }
+    }
+    if (page_has_notes) {
+        AppendMenuW(menu, MF_STRING, IDM_NOTE_CLEAR_PAGE, i18n_tr(STR_CTX_CLEAR_PAGE_NOTES));
         AppendMenuW(menu, MF_SEPARATOR, 0, NULL);
     }
     AppendMenuW(menu, MF_STRING, IDM_PRINT, i18n_tr(STR_CTX_PRINT));
+    AppendMenuW(menu, MF_STRING, IDM_REVEAL_FILE, i18n_tr(STR_CTX_REVEAL_FILE));
     AppendMenuW(menu, MF_SEPARATOR, 0, NULL);
     wchar_t mark_lbl[128];
     swprintf(mark_lbl, 128, i18n_tr(STR_CTX_AP_MARK_FMT), app->current_page + 1);
@@ -2509,6 +2613,9 @@ static LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM l
                 case IDC_BTN_THEME:      cycle_theme(app); break;
                 case IDC_BTN_FULLSCREEN: toggle_fullscreen(app); break;
                 case IDM_COPY_TEXT:      copy_selected_text(app); break;
+                case IDM_NOTE_ADD:       add_note_from_selection(app); break;
+                case IDM_NOTE_CLEAR_PAGE:clear_notes_on_current_page(app); break;
+                case IDM_REVEAL_FILE:    reveal_active_file_in_explorer(app); break;
                 case IDM_PRINT:          do_print_active(app); break;
                 case IDM_AP_MARK:        mark_current_page_as_appendix(app); break;
                 case IDM_SESS_NEW:       create_new_session(app, true); break;
@@ -2648,6 +2755,7 @@ static LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM l
             save_open_tabs_session(app);
             free_viewport_backbuffer(app);
             if (app->appendix_win) { appendix_win_close(app->appendix_win); app->appendix_win = NULL; }
+            free(app->notes); app->notes = NULL; app->note_count = 0;
             search_overlay_destroy(app->search_ov);
             app->search_ov = NULL;
             search_client_destroy(app->search);
@@ -2855,6 +2963,15 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPWSTR lpCmdLi
                 if (msg.wParam == 'W' && app.tabs.active_index >= 0) { close_tab(&app, app.tabs.active_index); continue; }
                 if (msg.wParam == 'B' && has_doc(&app)) { SendMessageW(hwnd, WM_COMMAND, IDC_BTN_SIDEBAR, 0); continue; }
                 if (msg.wParam == 'F' && has_doc(&app)) { toggle_search_bar(&app, true); continue; }
+                if (msg.wParam == 'G' && has_doc(&app) && app.edit_page) {
+                    SetFocus(app.edit_page);
+                    SendMessageW(app.edit_page, EM_SETSEL, 0, -1);
+                    continue;
+                }
+                if (msg.wParam == 'H' && has_doc(&app) && app.sel.char_count > 0) {
+                    add_note_from_selection(&app);
+                    continue;
+                }
                 if (msg.wParam == 'T') { cycle_theme(&app); continue; }
                 if (msg.wParam == 'M' && has_doc(&app)) { SendMessageW(hwnd, WM_COMMAND, IDC_BTN_VIEW_MODE, 0); continue; }
                 if (msg.wParam == 'L' && has_doc(&app)) { rotate_by(&app, -1); continue; }

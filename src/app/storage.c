@@ -629,6 +629,178 @@ void storage_save_appendices(const wchar_t *file_path, const AppendixEntry *entr
     free(buckets);
 }
 
+/* --- Study Highlights & Notes (notes.json, multi-document dictionary) --- */
+
+typedef struct NoteDocBucket {
+    wchar_t file_path[MAX_PATH * 2];
+    StudyNote *entries;
+    int32_t count;
+} NoteDocBucket;
+
+static void free_note_buckets(NoteDocBucket *buckets, int32_t nb) {
+    if (!buckets) return;
+    for (int32_t i = 0; i < nb; i++) free(buckets[i].entries);
+    free(buckets);
+}
+
+static int32_t load_all_note_buckets(NoteDocBucket *buckets, int32_t max_buckets) {
+    wchar_t dir[MAX_PATH], path[MAX_PATH];
+    if (!get_store_dir(dir, MAX_PATH)) return 0;
+    swprintf(path, MAX_PATH, L"%s\\notes.json", dir);
+
+    size_t len = 0;
+    char *json = read_file_utf8(path, &len);
+    if (!json) return 0;
+
+    int32_t bcount = 0;
+    const char *p = skip_ws(json);
+    if (*p != '{') { free(json); return 0; }
+    p++;
+
+    while (*p && bcount < max_buckets) {
+        p = skip_ws(p);
+        if (*p == '}') break;
+        if (*p == ',') { p++; continue; }
+        if (*p != '"') break;
+
+        char key_u8[MAX_PATH * 3];
+        if (!json_parse_string(p, key_u8, sizeof(key_u8))) break;
+        p++;
+        while (*p && *p != '"') { if (*p == '\\' && *(p + 1)) p += 2; else p++; }
+        if (*p == '"') p++;
+        p = skip_ws(p);
+        if (*p != ':') break;
+        p = skip_ws(p + 1);
+        if (*p != '[') break;
+        const char *arr_end = json_find_matching(p, json + len, '[', ']');
+        if (!arr_end) break;
+
+        NoteDocBucket *b = &buckets[bcount];
+        memset(b, 0, sizeof(*b));
+        b->entries = (StudyNote *)calloc(NIRO_MAX_NOTES, sizeof(StudyNote));
+        if (!b->entries) break;
+        wchar_t *kw = niro_utf8_to_wide(key_u8);
+        if (kw) { wcsncpy_s(b->file_path, MAX_PATH * 2, kw, _TRUNCATE); free(kw); }
+
+        const char *ap = p + 1;
+        while (ap < arr_end && b->count < NIRO_MAX_NOTES) {
+            const char *os = json_find_char_outside_strings(ap, arr_end, '{');
+            if (!os || os >= arr_end) break;
+            const char *oe = json_find_matching(os, arr_end, '{', '}');
+            if (!oe || oe >= arr_end) break;
+
+            StudyNote sn;
+            memset(&sn, 0, sizeof(sn));
+            const char *v = NULL;
+            if (json_find_key_in_object(os, oe, "PageIndex", &v)) sn.page_index = (int32_t)atoi(v);
+            if (json_find_key_in_object(os, oe, "X0", &v)) sn.x0 = (float)atof(v);
+            if (json_find_key_in_object(os, oe, "Y0", &v)) sn.y0 = (float)atof(v);
+            if (json_find_key_in_object(os, oe, "X1", &v)) sn.x1 = (float)atof(v);
+            if (json_find_key_in_object(os, oe, "Y1", &v)) sn.y1 = (float)atof(v);
+            if (json_find_key_in_object(os, oe, "ColorId", &v)) sn.color_id = (uint8_t)(atoi(v) & 3);
+            if (json_find_key_in_object(os, oe, "Text", &v)) {
+                char tu8[768];
+                if (json_parse_string(v, tu8, sizeof(tu8))) {
+                    wchar_t *tw = niro_utf8_to_wide(tu8);
+                    if (tw) { wcsncpy_s(sn.text, 256, tw, _TRUNCATE); free(tw); }
+                }
+            }
+            if (sn.x1 > sn.x0 && sn.y1 > sn.y0) b->entries[b->count++] = sn;
+            ap = oe + 1;
+        }
+        if (b->file_path[0] && b->count > 0) bcount++;
+        else { free(b->entries); b->entries = NULL; }
+        p = arr_end + 1;
+    }
+
+    free(json);
+    return bcount;
+}
+
+int32_t storage_load_notes(const wchar_t *file_path, StudyNote *out_notes, int32_t max_notes) {
+    if (!file_path || !out_notes || max_notes <= 0) return 0;
+    NoteDocBucket *buckets = (NoteDocBucket *)calloc(32, sizeof(NoteDocBucket));
+    if (!buckets) return 0;
+    int32_t nb = load_all_note_buckets(buckets, 32);
+    int32_t found = 0;
+    for (int32_t i = 0; i < nb; i++) {
+        if (_wcsicmp(buckets[i].file_path, file_path) == 0) {
+            found = buckets[i].count;
+            if (found > max_notes) found = max_notes;
+            memcpy(out_notes, buckets[i].entries, (size_t)found * sizeof(StudyNote));
+            break;
+        }
+    }
+    free_note_buckets(buckets, nb);
+    return found;
+}
+
+void storage_save_notes(const wchar_t *file_path, const StudyNote *notes, int32_t count) {
+    if (!file_path) return;
+    wchar_t dir[MAX_PATH], path[MAX_PATH];
+    if (!get_store_dir(dir, MAX_PATH)) return;
+    swprintf(path, MAX_PATH, L"%s\\notes.json", dir);
+
+    NoteDocBucket *buckets = (NoteDocBucket *)calloc(33, sizeof(NoteDocBucket));
+    if (!buckets) return;
+    int32_t nb = load_all_note_buckets(buckets, 32);
+
+    int32_t match = -1;
+    for (int32_t i = 0; i < nb; i++) {
+        if (_wcsicmp(buckets[i].file_path, file_path) == 0) { match = i; break; }
+    }
+    if (count <= 0) {
+        if (match >= 0) {
+            free(buckets[match].entries);
+            for (int32_t i = match; i + 1 < nb; i++) buckets[i] = buckets[i + 1];
+            nb--;
+            buckets[nb].entries = NULL;
+        }
+    } else {
+        if (match < 0) {
+            match = nb++;
+            buckets[match].entries = (StudyNote *)calloc(NIRO_MAX_NOTES, sizeof(StudyNote));
+        }
+        if (buckets[match].entries) {
+            wcsncpy_s(buckets[match].file_path, MAX_PATH * 2, file_path, _TRUNCATE);
+            int32_t c = count > NIRO_MAX_NOTES ? NIRO_MAX_NOTES : count;
+            memcpy(buckets[match].entries, notes, (size_t)c * sizeof(StudyNote));
+            buckets[match].count = c;
+        }
+    }
+
+    size_t cap = (size_t)(nb + 1) * 8192 + 256;
+    for (int32_t i = 0; i < nb; i++) cap += (size_t)buckets[i].count * 1024;
+    char *buf = (char *)malloc(cap);
+    if (!buf) { free_note_buckets(buckets, nb); return; }
+    size_t pos = 0;
+    pos += (size_t)snprintf(buf + pos, cap - pos, "{\r\n");
+
+    for (int32_t i = 0; i < nb; i++) {
+        char *fp_u8 = niro_wide_to_utf8(buckets[i].file_path);
+        if (!fp_u8) continue;
+        pos += (size_t)snprintf(buf + pos, cap - pos, "  ");
+        json_append_escaped(buf, cap, &pos, fp_u8);
+        free(fp_u8);
+        pos += (size_t)snprintf(buf + pos, cap - pos, ": [\r\n");
+        for (int32_t j = 0; j < buckets[i].count; j++) {
+            const StudyNote *sn = &buckets[i].entries[j];
+            char *tu8 = niro_wide_to_utf8(sn->text);
+            pos += (size_t)snprintf(buf + pos, cap - pos,
+                "    {\"PageIndex\":%d,\"X0\":%.2f,\"Y0\":%.2f,\"X1\":%.2f,\"Y1\":%.2f,\"ColorId\":%u,\"Text\":",
+                (int)sn->page_index, (double)sn->x0, (double)sn->y0, (double)sn->x1, (double)sn->y1, (unsigned)sn->color_id);
+            json_append_escaped(buf, cap, &pos, tu8 ? tu8 : "");
+            free(tu8);
+            pos += (size_t)snprintf(buf + pos, cap - pos, "}%s\r\n", (j + 1 < buckets[i].count) ? "," : "");
+        }
+        pos += (size_t)snprintf(buf + pos, cap - pos, "  ]%s\r\n", (i + 1 < nb) ? "," : "");
+    }
+    pos += (size_t)snprintf(buf + pos, cap - pos, "}\r\n");
+    write_file_utf8(path, buf, pos);
+    free(buf);
+    free_note_buckets(buckets, nb);
+}
+
 /* --- Reading Sessions --- */
 
 void storage_today_key(char out[16]) {

@@ -5,6 +5,7 @@
 
 #define NIRO_MAX_HISTORY    20
 #define NIRO_MAX_APPENDICES 64
+#define NIRO_MAX_NOTES      256
 #define NIRO_MAX_SESSIONS   32
 #define NIRO_MAX_OPEN_TABS  16
 
@@ -36,6 +37,13 @@ typedef struct AppendixEntry {
     int32_t start_page_index;
 } AppendixEntry;
 
+typedef struct StudyNote {
+    int32_t page_index;
+    float x0, y0, x1, y1;
+    uint8_t color_id; /* 0=yellow, 1=green, 2=blue, 3=pink */
+    wchar_t text[256];
+} StudyNote;
+
 typedef struct ReadingSessionPlan {
     char id[40];
     wchar_t name[128];
@@ -58,6 +66,9 @@ void storage_format_relative_utc(const char *iso_utc, wchar_t *out, size_t cap);
 
 int32_t storage_load_appendices(const wchar_t *file_path, AppendixEntry *out_entries, int32_t max_entries);
 void storage_save_appendices(const wchar_t *file_path, const AppendixEntry *entries, int32_t count);
+
+int32_t storage_load_notes(const wchar_t *file_path, StudyNote *out_notes, int32_t max_notes);
+void storage_save_notes(const wchar_t *file_path, const StudyNote *notes, int32_t count);
 
 int32_t storage_load_sessions(ReadingSessionPlan *out_entries, int32_t max_entries);
 void storage_save_sessions(const ReadingSessionPlan *entries, int32_t count);

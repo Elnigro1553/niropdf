@@ -97,6 +97,9 @@ static const wchar_t *const g_str_es[STR_COUNT] = {
     [STR_HOME_LANG_BTN]            = L"ES / EN",
 
     [STR_CTX_COPY]                 = L"Copiar texto seleccionado\tCtrl+C",
+    [STR_CTX_ADD_NOTE]             = L"Resaltar / Nota...\tCtrl+H",
+    [STR_CTX_CLEAR_PAGE_NOTES]     = L"Borrar notas de esta página",
+    [STR_CTX_REVEAL_FILE]          = L"Mostrar en el Explorador",
     [STR_CTX_PRINT]                = L"Imprimir...\tCtrl+P",
     [STR_CTX_AP_MARK_FMT]          = L"Marcar página %d como inicio de apéndice...\tCtrl+Shift+A",
     [STR_CTX_AP_OPEN_ONE_FMT]      = L"Abrir apéndice: %s (Pág. %d)",
@@ -126,6 +129,10 @@ static const wchar_t *const g_str_es[STR_COUNT] = {
     [STR_AP_WIN_TITLE_FMT]         = L"%s — Apéndice",
     [STR_AP_PROMPT_TITLE]          = L"Marcar apéndice",
     [STR_AP_PROMPT_LABEL_FMT]      = L"Nombre del apéndice (inicia en pág. %d):",
+    [STR_NOTE_PROMPT_TITLE]        = L"Resaltado / Nota de estudio",
+    [STR_NOTE_PROMPT_LABEL_FMT]    = L"Nota opcional (pág. %d):",
+    [STR_STATUS_NOTE_SAVED]        = L"Resaltado guardado en notes.json",
+    [STR_STATUS_NOTES_CLEARED]     = L"Notas de la página eliminadas.",
 
     [STR_DLG_SAVE]                 = L"Guardar",
     [STR_DLG_CANCEL]               = L"Cancelar",
@@ -234,6 +241,9 @@ static const wchar_t *const g_str_en[STR_COUNT] = {
     [STR_HOME_LANG_BTN]            = L"EN / ES",
 
     [STR_CTX_COPY]                 = L"Copy selected text\tCtrl+C",
+    [STR_CTX_ADD_NOTE]             = L"Highlight / Note...\tCtrl+H",
+    [STR_CTX_CLEAR_PAGE_NOTES]     = L"Clear notes on this page",
+    [STR_CTX_REVEAL_FILE]          = L"Show in Explorer",
     [STR_CTX_PRINT]                = L"Print...\tCtrl+P",
     [STR_CTX_AP_MARK_FMT]          = L"Mark page %d as appendix start...\tCtrl+Shift+A",
     [STR_CTX_AP_OPEN_ONE_FMT]      = L"Open appendix: %s (p. %d)",
@@ -263,6 +273,10 @@ static const wchar_t *const g_str_en[STR_COUNT] = {
     [STR_AP_WIN_TITLE_FMT]         = L"%s — Appendix",
     [STR_AP_PROMPT_TITLE]          = L"Mark appendix",
     [STR_AP_PROMPT_LABEL_FMT]      = L"Appendix name (starts on p. %d):",
+    [STR_NOTE_PROMPT_TITLE]        = L"Study Highlight / Note",
+    [STR_NOTE_PROMPT_LABEL_FMT]    = L"Optional note (p. %d):",
+    [STR_STATUS_NOTE_SAVED]        = L"Highlight saved to notes.json",
+    [STR_STATUS_NOTES_CLEARED]     = L"Notes cleared on this page.",
 
     [STR_DLG_SAVE]                 = L"Save",
     [STR_DLG_CANCEL]               = L"Cancel",

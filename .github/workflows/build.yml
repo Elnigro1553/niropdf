@@ -54,7 +54,8 @@ jobs:
       - name: Run smoke benchmark (4,096-page synthetic PDF)
         run: |
           powershell -ExecutionPolicy Bypass -File scripts/gen_bench_pdf.ps1
-          .\build\niropdf.exe --bench bench\biblia_4096.pdf jesus bench\ci_smoke.txt
+          $p = Start-Process -FilePath ".\build\niropdf.exe" -ArgumentList @("--bench", "bench\biblia_4096.pdf", "jesus", "bench\ci_smoke.txt") -Wait -PassThru
+          if ($p.ExitCode -ne 0) { throw "Smoke benchmark failed (exit $($p.ExitCode))" }
           Get-Content bench\ci_smoke.txt
 
       - name: Build Inno Setup installer

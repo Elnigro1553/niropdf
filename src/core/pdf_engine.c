@@ -54,6 +54,10 @@ struct PdfEngineState {
     int32_t cache_char_count;
     NiroCoreLink *cache_links;
     int32_t cache_link_count;
+
+    /* Lazy study highlights (0 bytes allocated when no notes exist) */
+    PdfStudyHighlight *study_hl;
+    int32_t study_hl_count;
 };
 
 #define UI_LOCK(eng)   do { InterlockedIncrement(&(eng)->ui_priority); EnterCriticalSection(&(eng)->lock); } while (0)
@@ -398,6 +402,9 @@ PdfEngineState *pdf_engine_create(size_t store_limit_bytes) {
 static void close_unlocked(PdfEngineState *eng) {
     clear_interaction_cache_unlocked(eng);
     clear_crop_cache_unlocked(eng);
+    free(eng->study_hl);
+    eng->study_hl = NULL;
+    eng->study_hl_count = 0;
     if (eng->renderer) niro_render_clear_cache(eng->renderer);
     niro_search_scratch_free(&eng->search_scratch);
     niro_search_scratch_init(&eng->search_scratch);
@@ -611,6 +618,28 @@ static void draw_overlays_on_band(
     const PdfTextSelection *selection)
 {
     GeoMat ctm = compute_page_geo_matrix(bounds, rot_steps, px_per_pt, (float)px0, (float)py0_band);
+
+    if (eng->study_hl && eng->study_hl_count > 0) {
+        static const uint8_t k_hl_rgb[4][3] = {
+            { 0xFF, 0xE6, 0x33 }, /* yellow */
+            { 0x6E, 0xE7, 0x7A }, /* green */
+            { 0x60, 0xB5, 0xFF }, /* blue */
+            { 0xFF, 0x8F, 0xC3 }  /* pink */
+        };
+        for (int32_t hi = 0; hi < eng->study_hl_count; hi++) {
+            const PdfStudyHighlight *h = &eng->study_hl[hi];
+            if (h->page_index != pidx) continue;
+            NiroRectF mr = { h->x0, h->y0, h->x1, h->y1 };
+            NiroRectF pr = geo_rect(mr, ctm);
+            int hx0 = (int)floorf(pr.x0) - 1, hy0 = (int)floorf(pr.y0) - 1;
+            int hx1 = (int)ceilf(pr.x1) + 1,  hy1 = (int)ceilf(pr.y1) + 1;
+            if (hy1 <= cy0 || hy0 >= cy1 || hx1 <= cx0 || hx0 >= cx1) continue;
+            if (hx0 < cx0) hx0 = cx0; if (hy0 < cy0) hy0 = cy0;
+            if (hx1 > cx1) hx1 = cx1; if (hy1 > cy1) hy1 = cy1;
+            const uint8_t *rgb = k_hl_rgb[h->color_id & 3];
+            blend_rect_bgra(eng->band_bits, eng->band_w, eng->band_h, hx0, hy0, hx1, hy1, rgb[0], rgb[1], rgb[2], 95);
+        }
+    }
 
     if (selection && selection->char_count > 0 && selection->page_index == pidx) {
         ensure_cache_page(eng, pidx, true, false);
@@ -1355,6 +1384,47 @@ bool pdf_engine_get_word_bounds(PdfEngineState *eng, int32_t page_index, int32_t
     if (out_start) *out_start = s;
     if (out_count) *out_count = e - s + 1;
     UI_UNLOCK(eng);
+    return true;
+}
+
+void pdf_engine_set_study_highlights(PdfEngineState *eng, const PdfStudyHighlight *items, int32_t count) {
+    if (!eng) return;
+    UI_LOCK(eng);
+    free(eng->study_hl);
+    eng->study_hl = NULL;
+    eng->study_hl_count = 0;
+    if (items && count > 0) {
+        eng->study_hl = (PdfStudyHighlight *)malloc((size_t)count * sizeof(PdfStudyHighlight));
+        if (eng->study_hl) {
+            memcpy(eng->study_hl, items, (size_t)count * sizeof(PdfStudyHighlight));
+            eng->study_hl_count = count;
+        }
+    }
+    UI_UNLOCK(eng);
+}
+
+bool pdf_engine_get_selection_bounds(PdfEngineState *eng, const PdfTextSelection *sel, float *x0, float *y0, float *x1, float *y1) {
+    if (!eng || !sel || sel->char_count <= 0 || sel->page_index < 0) return false;
+    UI_LOCK(eng);
+    if (!eng->is_open) { UI_UNLOCK(eng); return false; }
+    ensure_cache_page(eng, sel->page_index, true, false);
+    if (!eng->cache_chars || eng->cache_char_count <= 0) { UI_UNLOCK(eng); return false; }
+    int32_t s = sel->start_char < 0 ? 0 : sel->start_char;
+    int32_t e = s + sel->char_count;
+    if (e > eng->cache_char_count) e = eng->cache_char_count;
+    if (s >= e) { UI_UNLOCK(eng); return false; }
+    float bx0 = 1e9f, by0 = 1e9f, bx1 = -1e9f, by1 = -1e9f;
+    for (int32_t i = s; i < e; i++) {
+        NiroRectF r = eng->cache_chars[i].rect;
+        if (r.x1 <= r.x0 && r.y1 <= r.y0) continue;
+        if (r.x0 < bx0) bx0 = r.x0;
+        if (r.y0 < by0) by0 = r.y0;
+        if (r.x1 > bx1) bx1 = r.x1;
+        if (r.y1 > by1) by1 = r.y1;
+    }
+    UI_UNLOCK(eng);
+    if (bx1 <= bx0 || by1 <= by0) return false;
+    if (x0) *x0 = bx0; if (y0) *y0 = by0; if (x1) *x1 = bx1; if (y1) *y1 = by1;
     return true;
 }
 
