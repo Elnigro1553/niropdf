@@ -382,7 +382,7 @@ bool fallback_client_get_page_bounds(FallbackClient *fc, int32_t page_index, boo
     return true;
 }
 
-const uint8_t *fallback_client_render_band(
+const uint8_t *fallback_client_render_band_ex(
     FallbackClient *fc,
     int32_t page_index,
     int view_w,
@@ -391,6 +391,7 @@ const uint8_t *fallback_client_render_band(
     int rot_steps,
     int theme,
     bool auto_crop,
+    bool smart_dark,
     double px_per_pt,
     float origin_x,
     float *out_bx0,
@@ -407,7 +408,7 @@ const uint8_t *fallback_client_render_band(
     req.magic = FB_PROTO_MAGIC; req.cmd = FB_CMD_RENDER_BAND;
     req.page_index = page_index;
     req.a = view_w;
-    req.b = (rot_steps & 3) | ((theme & 3) << 8) | ((auto_crop ? 1 : 0) << 16);
+    req.b = (rot_steps & 3) | ((theme & 3) << 8) | ((auto_crop ? 1 : 0) << 16) | ((smart_dark ? 1 : 0) << 17);
     req.c = band_y;
     req.d = band_h;
     req.f0 = (float)px_per_pt;
@@ -419,6 +420,27 @@ const uint8_t *fallback_client_render_band(
     if (out_bx0) *out_bx0 = resp.f0; if (out_by0) *out_by0 = resp.f1;
     if (out_bx1) *out_bx1 = resp.f2; if (out_by1) *out_by1 = resp.f3;
     return fc->shm_ptr;
+}
+
+const uint8_t *fallback_client_render_band(
+    FallbackClient *fc,
+    int32_t page_index,
+    int view_w,
+    int band_y,
+    int band_h,
+    int rot_steps,
+    int theme,
+    bool auto_crop,
+    double px_per_pt,
+    float origin_x,
+    float *out_bx0,
+    float *out_by0,
+    float *out_bx1,
+    float *out_by1)
+{
+    return fallback_client_render_band_ex(fc, page_index, view_w, band_y, band_h, rot_steps,
+                                          theme, auto_crop, true, px_per_pt, origin_x,
+                                          out_bx0, out_by0, out_bx1, out_by1);
 }
 
 const uint8_t *fallback_client_render_thumb(

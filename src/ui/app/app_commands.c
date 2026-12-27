@@ -290,11 +290,66 @@ void app_rebuild_main_tooltips(AppState *app) {
     ui_add_tooltip(app->tooltip, app->btn_next_page,  i18n_tr(STR_TIP_NEXT_PAGE));
 }
 
+void app_save_settings(const AppState *app) {
+    AppSettings s = { app->theme, app->default_view_mode, i18n_get_setting(),
+                      app->auto_crop, app->smart_dark_mode, app->auto_check_updates };
+    storage_save_settings(&s);
+}
+
+void app_apply_settings(AppState *app, const AppSettings *next) {
+    if (!app || !next) return;
+    bool lang_changed = (next->language != i18n_get_setting());
+    bool theme_changed = (next->theme != app->theme);
+    bool view_changed = (next->view_mode != app->view_mode || next->view_mode != app->default_view_mode);
+    bool crop_changed = (next->auto_crop != app->auto_crop);
+    bool dark_changed = (next->smart_dark_mode != app->smart_dark_mode);
+
+    app->auto_check_updates = next->auto_check_updates;
+    if (lang_changed) {
+        i18n_set_language(next->language);
+        app_rebuild_main_tooltips(app);
+        search_overlay_refresh_lang(app->search_ov);
+        sidebar_refresh_lang(app->sidebar);
+    }
+    if (theme_changed) {
+        app->theme = next->theme;
+        if (app->edit_bg_brush) DeleteObject(app->edit_bg_brush);
+        app->edit_bg_brush = CreateSolidBrush(niro_get_palette(app->theme).input_bg);
+        app_apply_dwm_titlebar_theme(app->hwnd, app->theme);
+        sidebar_apply_theme(app->sidebar, app->theme);
+        search_overlay_apply_theme(app->search_ov, app->theme);
+        if (appendix_win_is_open(app->appendix_win))
+            appendix_win_refresh_theme(app->appendix_win, app->theme);
+    }
+    if (dark_changed) {
+        app->smart_dark_mode = next->smart_dark_mode;
+        pdf_engine_set_smart_dark_mode(app->engine, app->smart_dark_mode);
+    }
+    if (crop_changed) {
+        app->auto_crop = next->auto_crop;
+        pdf_engine_set_auto_crop(app->engine, app->auto_crop);
+    }
+    if (view_changed) {
+        app_set_view_mode(app, next->view_mode);
+    }
+    app_save_settings(app);
+    if (app_has_doc(app) && (crop_changed || dark_changed || theme_changed)) {
+        if (crop_changed) {
+            app->auto_crop = !app->auto_crop; /* toggle back once to reuse rebuild helper */
+            app_toggle_auto_crop(app);
+        } else {
+            sidebar_invalidate_thumbs(app->sidebar);
+            app_invalidate_viewport(app);
+        }
+    }
+    app_update_controls_state(app);
+    InvalidateRect(app->hwnd, NULL, FALSE);
+}
+
 void app_toggle_language(AppState *app) {
     AppLanguage next = i18n_is_en() ? LANG_ES : LANG_EN;
     i18n_set_language(next);
-    AppSettings s = { app->theme, app->default_view_mode, next, app->auto_crop, app->smart_dark_mode };
-    storage_save_settings(&s);
+    app_save_settings(app);
     app_update_controls_state(app);
     app_rebuild_main_tooltips(app);
     search_overlay_refresh_lang(app->search_ov);
@@ -804,8 +859,7 @@ void app_prompt_open_pdf(AppState *app) {
 void app_set_view_mode(AppState *app, ViewMode mode) {
     app->view_mode = mode;
     app->default_view_mode = mode;
-    AppSettings s = { app->theme, app->default_view_mode, i18n_get_setting(), app->auto_crop, app->smart_dark_mode };
-    storage_save_settings(&s);
+    app_save_settings(app);
 
     DocumentTab *tab = tabs_active(&app->tabs);
     if (tab) tab->view_mode = mode;
@@ -837,8 +891,7 @@ void app_set_view_mode(AppState *app, ViewMode mode) {
 
 void app_toggle_auto_crop(AppState *app) {
     app->auto_crop = !app->auto_crop;
-    AppSettings s = { app->theme, app->default_view_mode, i18n_get_setting(), app->auto_crop, app->smart_dark_mode };
-    storage_save_settings(&s);
+    app_save_settings(app);
     pdf_engine_set_auto_crop(app->engine, app->auto_crop);
     if (app_has_doc(app)) {
         float p0w = 612.0f, p0h = 792.0f;
@@ -871,8 +924,7 @@ void app_toggle_auto_crop(AppState *app) {
 
 void app_toggle_smart_dark_mode(AppState *app) {
     app->smart_dark_mode = !app->smart_dark_mode;
-    AppSettings s = { app->theme, app->default_view_mode, i18n_get_setting(), app->auto_crop, app->smart_dark_mode };
-    storage_save_settings(&s);
+    app_save_settings(app);
     pdf_engine_set_smart_dark_mode(app->engine, app->smart_dark_mode);
     sidebar_invalidate_thumbs(app->sidebar);
     app_invalidate_viewport(app);
@@ -880,8 +932,7 @@ void app_toggle_smart_dark_mode(AppState *app) {
 
 void app_cycle_theme(AppState *app) {
     app->theme = (ReadingTheme)(((int)app->theme + 1) % 3);
-    AppSettings s = { app->theme, app->default_view_mode, i18n_get_setting(), app->auto_crop, app->smart_dark_mode };
-    storage_save_settings(&s);
+    app_save_settings(app);
 
     if (app->edit_bg_brush) DeleteObject(app->edit_bg_brush);
     ThemePalette pal = niro_get_palette(app->theme);

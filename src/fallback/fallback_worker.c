@@ -278,7 +278,162 @@ static bool map_shm(FbWorkerState *w, uint64_t handle_val, size_t need_bytes) {
     return w->shm_size >= need_bytes;
 }
 
-static void apply_theme_sse2(uint8_t *bgra, int px_count, int theme) {
+typedef struct SddImgRect {
+    int x0, y0, x1, y1;
+    uint8_t is_masked;
+} SddImgRect;
+
+typedef struct SmartDarkDev {
+    fz_device super;
+    int vw, bh;
+    fz_rect clip_stack[32];
+    uint8_t clip_is_mask[32];
+    int clip_depth;
+    int mask_depth;
+    SddImgRect rects[128];
+    int rect_cnt;
+} SmartDarkDev;
+
+static fz_rect sdd_cur_clip(const SmartDarkDev *d) {
+    if (d->clip_depth >= 0 && d->clip_depth < 32) return d->clip_stack[d->clip_depth];
+    return (fz_rect){ 0.0f, 0.0f, (float)d->vw, (float)d->bh };
+}
+
+static void sdd_push_clip(SmartDarkDev *d, fz_rect scissor, uint8_t is_mask) {
+    fz_rect cur = fz_intersect_rect(sdd_cur_clip(d), scissor);
+    if (d->clip_depth < 31) {
+        d->clip_depth++;
+        d->clip_stack[d->clip_depth] = cur;
+        d->clip_is_mask[d->clip_depth] = is_mask;
+    }
+}
+
+static void sdd_clip_path(fz_context *ctx, fz_device *dev, const fz_path *path, int even_odd, fz_matrix ctm, fz_rect scissor) {
+    SmartDarkDev *d = (SmartDarkDev *)dev;
+    sdd_push_clip(d, scissor, (d->clip_depth >= 0 && d->clip_depth < 32) ? d->clip_is_mask[d->clip_depth] : 0);
+    fz_clip_path(ctx, dev->passthrough, path, even_odd, ctm, scissor);
+}
+
+static void sdd_clip_stroke_path(fz_context *ctx, fz_device *dev, const fz_path *path, const fz_stroke_state *stroke, fz_matrix ctm, fz_rect scissor) {
+    SmartDarkDev *d = (SmartDarkDev *)dev;
+    sdd_push_clip(d, scissor, (d->clip_depth >= 0 && d->clip_depth < 32) ? d->clip_is_mask[d->clip_depth] : 0);
+    fz_clip_stroke_path(ctx, dev->passthrough, path, stroke, ctm, scissor);
+}
+
+static void sdd_clip_text(fz_context *ctx, fz_device *dev, const fz_text *text, fz_matrix ctm, fz_rect scissor) {
+    SmartDarkDev *d = (SmartDarkDev *)dev;
+    sdd_push_clip(d, scissor, (d->clip_depth >= 0 && d->clip_depth < 32) ? d->clip_is_mask[d->clip_depth] : 0);
+    fz_clip_text(ctx, dev->passthrough, text, ctm, scissor);
+}
+
+static void sdd_clip_stroke_text(fz_context *ctx, fz_device *dev, const fz_text *text, const fz_stroke_state *stroke, fz_matrix ctm, fz_rect scissor) {
+    SmartDarkDev *d = (SmartDarkDev *)dev;
+    sdd_push_clip(d, scissor, (d->clip_depth >= 0 && d->clip_depth < 32) ? d->clip_is_mask[d->clip_depth] : 0);
+    fz_clip_stroke_text(ctx, dev->passthrough, text, stroke, ctm, scissor);
+}
+
+static void sdd_clip_image_mask(fz_context *ctx, fz_device *dev, fz_image *img, fz_matrix ctm, fz_rect scissor) {
+    SmartDarkDev *d = (SmartDarkDev *)dev;
+    sdd_push_clip(d, scissor, 1);
+    fz_clip_image_mask(ctx, dev->passthrough, img, ctm, scissor);
+}
+
+static void sdd_pop_clip(fz_context *ctx, fz_device *dev) {
+    SmartDarkDev *d = (SmartDarkDev *)dev;
+    if (d->clip_depth > 0) d->clip_depth--;
+    fz_pop_clip(ctx, dev->passthrough);
+}
+
+static void sdd_begin_mask(fz_context *ctx, fz_device *dev, fz_rect area, int luminosity, fz_colorspace *cs, const float *bc, fz_color_params cp) {
+    SmartDarkDev *d = (SmartDarkDev *)dev;
+    d->mask_depth++;
+    fz_begin_mask(ctx, dev->passthrough, area, luminosity, cs, bc, cp);
+}
+
+static void sdd_end_mask(fz_context *ctx, fz_device *dev, fz_function *fn) {
+    SmartDarkDev *d = (SmartDarkDev *)dev;
+    if (d->mask_depth > 0) d->mask_depth--;
+    sdd_push_clip(d, sdd_cur_clip(d), 1);
+    fz_end_mask_tr(ctx, dev->passthrough, fn);
+}
+
+static void sdd_fill_image(fz_context *ctx, fz_device *dev, fz_image *img, fz_matrix ctm, float alpha, fz_color_params cp) {
+    SmartDarkDev *d = (SmartDarkDev *)dev;
+    fz_fill_image(ctx, dev->passthrough, img, ctm, alpha, cp);
+    if (!img || d->mask_depth > 0 || alpha < 0.78f || d->rect_cnt >= 128) return;
+    if (img->w < 64 || img->h < 64) return;
+    if (!img->colorspace || fz_colorspace_n(ctx, img->colorspace) < 3) return;
+
+    fz_rect r = fz_transform_rect(fz_unit_rect, ctm);
+    r = fz_intersect_rect(r, sdd_cur_clip(d));
+    int x0 = (int)floorf(r.x0), y0 = (int)floorf(r.y0);
+    int x1 = (int)ceilf(r.x1),  y1 = (int)ceilf(r.y1);
+    if (x0 < 0) x0 = 0; if (y0 < 0) y0 = 0;
+    if (x1 > d->vw) x1 = d->vw; if (y1 > d->bh) y1 = d->bh;
+    if (x0 >= x1 || y0 >= y1) return;
+
+    uint8_t is_masked = (d->clip_depth >= 0 && d->clip_depth < 32) ? d->clip_is_mask[d->clip_depth] : 0;
+    d->rects[d->rect_cnt++] = (SddImgRect){ x0, y0, x1, y1, is_masked };
+}
+
+static void sdd_apply_tags(const SmartDarkDev *d, uint8_t *samples, ptrdiff_t stride) {
+    for (int i = 0; i < d->rect_cnt; i++) {
+        SddImgRect ir = d->rects[i];
+        for (int y = ir.y0; y < ir.y1; y++) {
+            uint8_t *row = samples + (ptrdiff_t)y * stride;
+            for (int x = ir.x0; x < ir.x1; x++) {
+                uint8_t *p = row + (size_t)x * 4u;
+                if (ir.is_masked && p[0] >= 250 && p[1] >= 250 && p[2] >= 250) continue;
+                p[3] = 254;
+            }
+        }
+    }
+}
+
+static fz_device *sdd_new_device(fz_context *ctx, fz_device *inner, int vw, int bh) {
+    SmartDarkDev *d = fz_new_derived_passthrough_device(ctx, inner, SmartDarkDev);
+    d->vw = vw;
+    d->bh = bh;
+    d->clip_depth = 0;
+    d->clip_stack[0] = (fz_rect){ 0.0f, 0.0f, (float)vw, (float)bh };
+    d->clip_is_mask[0] = 0;
+    d->mask_depth = 0;
+    d->rect_cnt = 0;
+    d->super.clip_path = sdd_clip_path;
+    d->super.clip_stroke_path = sdd_clip_stroke_path;
+    d->super.clip_text = sdd_clip_text;
+    d->super.clip_stroke_text = sdd_clip_stroke_text;
+    d->super.clip_image_mask = sdd_clip_image_mask;
+    d->super.pop_clip = sdd_pop_clip;
+    d->super.begin_mask = sdd_begin_mask;
+    d->super.end_mask = sdd_end_mask;
+    d->super.fill_image = sdd_fill_image;
+    return &d->super;
+}
+
+static bool is_dark_page_bgra(const uint8_t *bgra, int stride_px, int x0, int y0, int x1, int y1) {
+    if (!bgra || stride_px <= 0 || x1 - x0 < 64 || y1 - y0 < 64) return false;
+    int w = x1 - x0, h = y1 - y0;
+    int dark_cnt = 0, white_cnt = 0, total = 0;
+    for (int gy = 0; gy < 16; gy++) {
+        int y = y0 + (gy * h + h / 2) / 16;
+        if (y >= y1) y = y1 - 1;
+        const uint8_t *row = bgra + (size_t)y * (size_t)stride_px * 4u;
+        for (int gx = 0; gx < 16; gx++) {
+            int x = x0 + (gx * w + w / 2) / 16;
+            if (x >= x1) x = x1 - 1;
+            const uint8_t *p = row + (size_t)x * 4u;
+            int mx = p[0] > p[1] ? p[0] : p[1]; if (p[2] > mx) mx = p[2];
+            int mn = p[0] < p[1] ? p[0] : p[1]; if (p[2] < mn) mn = p[2];
+            if (mx < 90) dark_cnt++;
+            else if (mn > 220) white_cnt++;
+            total++;
+        }
+    }
+    return (total > 0 && dark_cnt * 4 >= total * 3 && white_cnt * 10 <= total);
+}
+
+static void apply_theme_sse2(uint8_t *bgra, int px_count, int theme, bool smart_dark) {
     if (theme == 0 || px_count <= 0) return;
     int total = px_count * 4;
     if (theme == 1) {
@@ -303,6 +458,19 @@ static void apply_theme_sse2(uint8_t *bgra, int px_count, int theme) {
         const __m128i addc = _mm_setr_epi16(36, 31, 28, 255, 36, 31, 28, 255);
         int i = 0;
         for (; i + 16 <= total; i += 16) {
+            if (smart_dark && (bgra[i + 3] == 254 || bgra[i + 7] == 254 || bgra[i + 11] == 254 || bgra[i + 15] == 254)) {
+                for (int k = 0; k < 16; k += 4) {
+                    if (bgra[i + k + 3] == 254) {
+                        bgra[i + k + 3] = 255;
+                    } else {
+                        bgra[i + k + 0] = (uint8_t)(36 + (((255 - bgra[i + k + 0]) * 202) >> 8));
+                        bgra[i + k + 1] = (uint8_t)(31 + (((255 - bgra[i + k + 1]) * 200) >> 8));
+                        bgra[i + k + 2] = (uint8_t)(28 + (((255 - bgra[i + k + 2]) * 200) >> 8));
+                        bgra[i + k + 3] = 255;
+                    }
+                }
+                continue;
+            }
             __m128i v = _mm_loadu_si128((const __m128i *)(bgra + i));
             __m128i lo = _mm_sub_epi16(ff, _mm_unpacklo_epi8(v, zero));
             __m128i hi = _mm_sub_epi16(ff, _mm_unpackhi_epi8(v, zero));
@@ -311,10 +479,14 @@ static void apply_theme_sse2(uint8_t *bgra, int px_count, int theme) {
             _mm_storeu_si128((__m128i *)(bgra + i), _mm_packus_epi16(lo, hi));
         }
         for (; i < total; i += 4) {
-            bgra[i + 0] = (uint8_t)(36 + (((255 - bgra[i + 0]) * 202) >> 8));
-            bgra[i + 1] = (uint8_t)(31 + (((255 - bgra[i + 1]) * 200) >> 8));
-            bgra[i + 2] = (uint8_t)(28 + (((255 - bgra[i + 2]) * 200) >> 8));
-            bgra[i + 3] = 255;
+            if (smart_dark && bgra[i + 3] == 254) {
+                bgra[i + 3] = 255;
+            } else {
+                bgra[i + 0] = (uint8_t)(36 + (((255 - bgra[i + 0]) * 202) >> 8));
+                bgra[i + 1] = (uint8_t)(31 + (((255 - bgra[i + 1]) * 200) >> 8));
+                bgra[i + 2] = (uint8_t)(28 + (((255 - bgra[i + 2]) * 200) >> 8));
+                bgra[i + 3] = 255;
+            }
         }
     }
 }
@@ -508,6 +680,7 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE hPrev, LPWSTR lpCmd, int nShow) {
             int rot = req.b & 3;
             int theme = (req.b >> 8) & 3;
             bool auto_crop = ((req.b >> 16) & 1) != 0;
+            bool smart_dark = ((req.b >> 17) & 1) != 0;
             int by = req.c;
             size_t need = (size_t)vw * (size_t)bh * 4;
             if (vw > 0 && bh > 0 && vw <= 16384 && bh <= 16384 && (uint64_t)vw * (uint64_t)bh * 4u <= (128u * 1024u * 1024u) &&
@@ -516,24 +689,50 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE hPrev, LPWSTR lpCmd, int nShow) {
                 fz_matrix ctm = compute_page_matrix(bounds, rot, (double)req.f0, req.f1, (float)(-by));
                 fz_irect bbox = { 0, 0, vw, bh };
                 fz_pixmap *pix = NULL;
+                fz_device *inner = NULL;
                 fz_device *dev = NULL;
                 fz_try(w.ctx) {
                     pix = fz_new_pixmap_with_bbox_and_data(w.ctx, fz_device_bgr(w.ctx), bbox, NULL, 1, w.shm_ptr);
                     fz_clear_pixmap_with_value(w.ctx, pix, 255);
-                    dev = fz_new_draw_device(w.ctx, fz_identity, pix);
+                    inner = fz_new_draw_device(w.ctx, fz_identity, pix);
+                    bool use_sdd = (theme == 2 && smart_dark);
+                    if (use_sdd) {
+                        dev = sdd_new_device(w.ctx, inner, vw, bh);
+                        inner = NULL;
+                    } else {
+                        dev = inner;
+                        inner = NULL;
+                    }
                     fz_rect clip_r = { 0.0f, 0.0f, (float)vw, (float)bh };
                     fz_run_display_list(w.ctx, w.dl, dev, ctm, clip_r, NULL);
                     fz_close_device(w.ctx, dev);
+                    if (use_sdd) sdd_apply_tags((const SmartDarkDev *)dev, w.shm_ptr, pix->stride);
                     resp.status = 0;
                     resp.a = vw; resp.b = bh;
                     resp.f0 = bounds.x0; resp.f1 = bounds.y0; resp.f2 = bounds.x1; resp.f3 = bounds.y1;
                 }
                 fz_always(w.ctx) {
                     fz_drop_device(w.ctx, dev);
+                    fz_drop_device(w.ctx, inner);
                     fz_drop_pixmap(w.ctx, pix);
                 }
                 fz_catch(w.ctx) { resp.status = -1; }
-                if (resp.status == 0 && theme != 0) apply_theme_sse2(w.shm_ptr, vw * bh, theme);
+                if (resp.status == 0 && theme != 0) {
+                    bool keep_dark = false;
+                    if (theme == 2 && smart_dark) {
+                        fz_rect pr = fz_transform_rect(bounds, ctm);
+                        int px0 = (int)floorf(pr.x0), py0 = (int)floorf(pr.y0);
+                        int px1 = (int)ceilf(pr.x1),  py1 = (int)ceilf(pr.y1);
+                        if (px0 < 0) px0 = 0; if (py0 < 0) py0 = 0;
+                        if (px1 > vw) px1 = vw; if (py1 > bh) py1 = bh;
+                        keep_dark = is_dark_page_bgra(w.shm_ptr, vw, px0, py0, px1, py1);
+                    }
+                    if (keep_dark) {
+                        for (int i = 3; i < vw * bh * 4; i += 4) w.shm_ptr[i] = 255;
+                    } else {
+                        apply_theme_sse2(w.shm_ptr, vw * bh, theme, smart_dark);
+                    }
+                }
                 purge_caches(&w);
             }
         } else if (req.cmd == FB_CMD_RENDER_THUMB) {
@@ -561,7 +760,14 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE hPrev, LPWSTR lpCmd, int nShow) {
                         }
                         fz_always(w.ctx) { fz_drop_device(w.ctx, dev); fz_drop_pixmap(w.ctx, pix); }
                         fz_catch(w.ctx) { resp.status = -1; }
-                        if (resp.status == 0 && theme != 0) apply_theme_sse2(w.shm_ptr, tw * th, theme);
+                        if (resp.status == 0 && theme != 0) {
+                            bool keep_dark = (theme == 2 && is_dark_page_bgra(w.shm_ptr, tw, 0, 0, tw, th));
+                            if (keep_dark) {
+                                for (int i = 3; i < tw * th * 4; i += 4) w.shm_ptr[i] = 255;
+                            } else {
+                                apply_theme_sse2(w.shm_ptr, tw * th, theme, true);
+                            }
+                        }
                         purge_caches(&w);
                     }
                 }

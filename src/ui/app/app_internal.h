@@ -15,6 +15,7 @@
 #include "i18n.h"
 #include "print_pdf.h"
 #include "home_ui.h"
+#include "settings_ui.h"
 #include "search_overlay.h"
 #include "bench.h"
 #include <commdlg.h>
@@ -62,6 +63,7 @@
 #define IDM_SEARCH_ALL_TABS 2019
 #define IDM_NOTES_EXP_JSON  2020
 #define IDM_NOTES_IMP_JSON  2021
+#define IDM_SETTINGS        2022
 #define IDM_AP_OPEN_BASE    2100
 #define IDM_AP_DEL_BASE     2200
 #define IDM_SESS_START_BASE 2300
@@ -125,6 +127,7 @@ typedef struct AppState {
     ViewMode default_view_mode;
     bool auto_crop;
     bool smart_dark_mode;
+    bool auto_check_updates;
     double dpi_scale;
 
     /* Active view runtime state */
@@ -183,6 +186,8 @@ typedef struct AppState {
     int home_hover_idx;
     bool checking_update;
     bool applying_update;
+    bool silent_update_check;
+    wchar_t available_update_tag[32];
 
     /* Tab bar hover tracking */
     int hover_tab_zone; /* -2=none, -1=home, 0..N-1=tab, 1000+i=close, 2000=+ */
@@ -256,6 +261,8 @@ void app_prompt_open_pdf(AppState *app);
 void app_set_view_mode(AppState *app, ViewMode mode);
 void app_toggle_auto_crop(AppState *app);
 void app_toggle_smart_dark_mode(AppState *app);
+void app_save_settings(const AppState *app);
+void app_apply_settings(AppState *app, const AppSettings *next);
 void app_cycle_theme(AppState *app);
 void app_set_zoom_mode(AppState *app, ZoomMode zm);
 void app_set_manual_zoom(AppState *app, double new_zoom);
@@ -291,6 +298,7 @@ void app_create_new_session(AppState *app, bool auto_start);
 void app_edit_session_index(AppState *app, int32_t idx);
 void app_delete_session_index(AppState *app, int32_t idx);
 void app_show_quick_sessions_menu(AppState *app);
+void app_show_settings_dialog(AppState *app);
 void app_home_hit_test(const AppState *app, int mx, int my, int *out_kind, int *out_idx);
 void app_paint_home_screen(AppState *app, HDC hdc, RECT vr);
 bool app_handle_home_click(AppState *app, int mx, int my);

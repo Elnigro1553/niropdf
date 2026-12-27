@@ -25,6 +25,7 @@ static LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM l
             app->default_view_mode = settings.view_mode; /* Defaults to VIEW_SINGLE_PAGE */
             app->auto_crop = settings.auto_crop;
             app->smart_dark_mode = settings.smart_dark_mode;
+            app->auto_check_updates = settings.auto_check_updates;
             app->view_mode = app->default_view_mode;
             app->zoom = 1.0;
             app->zoom_mode = ZOOM_FIT_WIDTH;
@@ -84,6 +85,11 @@ static LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM l
 
             app_layout_controls(app);
             app_update_controls_state(app);
+            if (app->auto_check_updates) {
+                app->checking_update = true;
+                app->silent_update_check = true;
+                updater_check_async(hwnd);
+            }
             return 0;
         }
 
@@ -339,6 +345,7 @@ static LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM l
                 case IDM_MODE_CONT:      app_set_view_mode(app, VIEW_CONTINUOUS); break;
                 case IDM_AUTO_CROP:      app_toggle_auto_crop(app); break;
                 case IDM_SMART_DARK:     app_toggle_smart_dark_mode(app); break;
+                case IDM_SETTINGS:       app_show_settings_dialog(app); break;
                 case IDC_BTN_SEARCH:     app_toggle_search_bar(app, !app->search_bar_visible); break;
                 case IDC_SO_CLOSE:       app_toggle_search_bar(app, false); break;
                 case IDC_SO_PREV:        app_jump_to_match(app, app->active_match - 1); break;
@@ -482,34 +489,44 @@ static LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM l
 
         case WM_APP_UPDATE_RESULT: {
             UpdateCheckResult *res = (UpdateCheckResult *)lParam;
+            bool silent = app->silent_update_check;
             app->checking_update = false;
+            app->silent_update_check = false;
+            if (res && res->ok) {
+                if (res->has_update && res->latest_tag[0])
+                    wcsncpy_s(app->available_update_tag, 32, res->latest_tag, _TRUNCATE);
+                else
+                    app->available_update_tag[0] = L'\0';
+            }
             if (!app_has_doc(app)) app_invalidate_viewport(app);
             if (res) {
-                if (!res->ok) {
-                    MessageBoxW(hwnd, res->error_msg[0] ? res->error_msg : i18n_tr(STR_MSG_UPDATE_ERR), NIRO_APP_NAME, MB_OK | MB_ICONWARNING);
-                } else if (res->has_update) {
-                    wchar_t msgbuf[512];
-                    if (res->asset_url[0] && res->sha256_url[0]) {
-                        swprintf(msgbuf, 512, i18n_tr(STR_MSG_UPDATE_AVAIL_AUTO_FMT), res->latest_tag, NIRO_VERSION_STR);
-                        if (MessageBoxW(hwnd, msgbuf, NIRO_APP_NAME, MB_YESNO | MB_ICONINFORMATION) == IDYES) {
-                            app->applying_update = true;
-                            wcscpy_s(app->status_override, 256, i18n_tr(STR_MSG_UPDATE_DOWNLOADING));
-                            app_invalidate_statusbar(app);
-                            updater_download_and_apply_async(hwnd, res);
+                if (!silent) {
+                    if (!res->ok) {
+                        MessageBoxW(hwnd, res->error_msg[0] ? res->error_msg : i18n_tr(STR_MSG_UPDATE_ERR), NIRO_APP_NAME, MB_OK | MB_ICONWARNING);
+                    } else if (res->has_update) {
+                        wchar_t msgbuf[512];
+                        if (res->asset_url[0] && res->sha256_url[0]) {
+                            swprintf(msgbuf, 512, i18n_tr(STR_MSG_UPDATE_AVAIL_AUTO_FMT), res->latest_tag, NIRO_VERSION_STR);
+                            if (MessageBoxW(hwnd, msgbuf, NIRO_APP_NAME, MB_YESNO | MB_ICONINFORMATION) == IDYES) {
+                                app->applying_update = true;
+                                wcscpy_s(app->status_override, 256, i18n_tr(STR_MSG_UPDATE_DOWNLOADING));
+                                app_invalidate_statusbar(app);
+                                updater_download_and_apply_async(hwnd, res);
+                            }
+                        } else {
+                            swprintf(msgbuf, 512, i18n_tr(STR_MSG_UPDATE_AVAIL_FMT), res->latest_tag, NIRO_VERSION_STR);
+                            if (MessageBoxW(hwnd, msgbuf, NIRO_APP_NAME, MB_YESNO | MB_ICONINFORMATION) == IDYES) {
+                                const wchar_t *safe_url = niro_is_safe_release_url(res->release_url)
+                                    ? res->release_url
+                                    : L"https://github.com/Elnigro1553/niropdf/releases";
+                                ShellExecuteW(hwnd, L"open", safe_url, NULL, NULL, SW_SHOWNORMAL);
+                            }
                         }
                     } else {
-                        swprintf(msgbuf, 512, i18n_tr(STR_MSG_UPDATE_AVAIL_FMT), res->latest_tag, NIRO_VERSION_STR);
-                        if (MessageBoxW(hwnd, msgbuf, NIRO_APP_NAME, MB_YESNO | MB_ICONINFORMATION) == IDYES) {
-                            const wchar_t *safe_url = niro_is_safe_release_url(res->release_url)
-                                ? res->release_url
-                                : L"https://github.com/Elnigro1553/niropdf/releases";
-                            ShellExecuteW(hwnd, L"open", safe_url, NULL, NULL, SW_SHOWNORMAL);
-                        }
+                        wchar_t msgbuf[256];
+                        swprintf(msgbuf, 256, i18n_tr(STR_MSG_UPDATE_LATEST_FMT), NIRO_VERSION_STR);
+                        MessageBoxW(hwnd, msgbuf, NIRO_APP_NAME, MB_OK | MB_ICONINFORMATION);
                     }
-                } else {
-                    wchar_t msgbuf[256];
-                    swprintf(msgbuf, 256, i18n_tr(STR_MSG_UPDATE_LATEST_FMT), NIRO_VERSION_STR);
-                    MessageBoxW(hwnd, msgbuf, NIRO_APP_NAME, MB_OK | MB_ICONINFORMATION);
                 }
                 free(res);
             }

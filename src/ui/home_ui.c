@@ -7,7 +7,7 @@ typedef struct HomeLayout {
     RECT card_welcome;
     RECT btn_open;
     RECT btn_continue;
-    RECT btn_lang;
+    RECT btn_settings;
     RECT btn_assoc_pdf;
     RECT btn_update;
 
@@ -60,8 +60,8 @@ static void compute_home_layout(const HomeViewData *d, RECT vr, HomeLayout *hl) 
     int w_h = hpx(d, 128);
     hl->card_welcome  = (RECT){ cx, y, cx + cw, y + w_h };
     hl->btn_update    = (RECT){ cx + cw - pad - hpx(d, 154), y + pad, cx + cw - pad, y + pad + hpx(d, 28) };
-    hl->btn_assoc_pdf = (RECT){ hl->btn_update.left - hpx(d, 8) - hpx(d, 108), y + pad, hl->btn_update.left - hpx(d, 8), y + pad + hpx(d, 28) };
-    hl->btn_lang      = (RECT){ hl->btn_assoc_pdf.left - hpx(d, 8) - hpx(d, 64), y + pad, hl->btn_assoc_pdf.left - hpx(d, 8), y + pad + hpx(d, 28) };
+    hl->btn_assoc_pdf = (RECT){ hl->btn_update.left - hpx(d, 8) - hpx(d, 102), y + pad, hl->btn_update.left - hpx(d, 8), y + pad + hpx(d, 28) };
+    hl->btn_settings  = (RECT){ hl->btn_assoc_pdf.left - hpx(d, 8) - hpx(d, 106), y + pad, hl->btn_assoc_pdf.left - hpx(d, 8), y + pad + hpx(d, 28) };
 
     int by = y + hpx(d, 76);
     hl->btn_open = (RECT){ cx + pad, by, cx + pad + hpx(d, 158), by + hpx(d, 34) };
@@ -126,7 +126,7 @@ int home_ui_hit_test(const HomeViewData *data, RECT vp_rect, int mx, int my, int
 
     if (PtInRect(&hl.btn_open, pt))      return HOME_HIT_OPEN;
     if (data->recent_count > 0 && PtInRect(&hl.btn_continue, pt)) return HOME_HIT_CONTINUE;
-    if (PtInRect(&hl.btn_lang, pt))      return HOME_HIT_LANG;
+    if (PtInRect(&hl.btn_settings, pt))  return HOME_HIT_SETTINGS;
     if (PtInRect(&hl.btn_assoc_pdf, pt)) return HOME_HIT_ASSOC_PDF;
     if (PtInRect(&hl.btn_update, pt))    return HOME_HIT_UPDATE;
     if (PtInRect(&hl.btn_new_session, pt)) return HOME_HIT_NEW_SESSION;
@@ -162,22 +162,25 @@ int home_ui_paint(const HomeViewData *d, HDC hdc, RECT vr) {
     /* 1. Welcome Card */
     ui_draw_round_rect(hdc, hl.card_welcome, hpx(d, 10), pal.card_bg, pal.border_line);
     SelectObject(hdc, d->title_font);
-    RECT trc = { hl.card_welcome.left + pad, hl.card_welcome.top + hpx(d, 14), hl.btn_lang.left - hpx(d, 12), hl.card_welcome.top + hpx(d, 48) };
+    RECT trc = { hl.card_welcome.left + pad, hl.card_welcome.top + hpx(d, 14), hl.btn_settings.left - hpx(d, 12), hl.card_welcome.top + hpx(d, 48) };
     SetTextColor(hdc, pal.text_primary);
-    DrawTextW(hdc, L"NiroPDF", -1, &trc, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+    DrawTextW(hdc, L"Niro", -1, &trc, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
 
     SelectObject(hdc, d->ui_font);
-    RECT sub = { hl.card_welcome.left + pad, hl.card_welcome.top + hpx(d, 46), hl.btn_lang.left - hpx(d, 12), hl.card_welcome.top + hpx(d, 68) };
+    RECT sub = { hl.card_welcome.left + pad, hl.card_welcome.top + hpx(d, 46), hl.btn_settings.left - hpx(d, 12), hl.card_welcome.top + hpx(d, 68) };
     SetTextColor(hdc, pal.text_secondary);
     wchar_t sub_txt[128];
-    swprintf(sub_txt, 128, i18n_tr(STR_HOME_SUBTITLE), NIRO_VERSION_STR);
+    if (d->available_update_tag[0])
+        swprintf_s(sub_txt, 128, i18n_tr(STR_HOME_SUBTITLE_UPDATE_FMT), NIRO_VERSION_STR, d->available_update_tag);
+    else
+        swprintf_s(sub_txt, 128, i18n_tr(STR_HOME_SUBTITLE), NIRO_VERSION_STR);
     DrawTextW(hdc, sub_txt, -1, &sub, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
 
-    /* ES/EN switch button */
-    bool lh = (d->home_hover_kind == HOME_HIT_LANG);
-    ui_draw_round_rect(hdc, hl.btn_lang, hpx(d, 6), lh ? pal.btn_hover : pal.surface_bg, lh ? pal.btn_active_border : pal.border_line);
+    /* Settings button */
+    bool sh_btn = (d->home_hover_kind == HOME_HIT_SETTINGS);
+    ui_draw_round_rect(hdc, hl.btn_settings, hpx(d, 6), sh_btn ? pal.btn_hover : pal.surface_bg, sh_btn ? pal.btn_active_border : pal.border_line);
     SetTextColor(hdc, pal.text_primary);
-    DrawTextW(hdc, i18n_tr(STR_HOME_LANG_BTN), -1, &hl.btn_lang, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+    DrawTextW(hdc, i18n_tr(STR_HOME_SETTINGS_BTN), -1, &hl.btn_settings, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
 
     /* Associate .pdf button */
     bool ah = (d->home_hover_kind == HOME_HIT_ASSOC_PDF);

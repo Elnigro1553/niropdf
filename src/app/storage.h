@@ -17,10 +17,11 @@ typedef struct OpenTabsSession {
 
 typedef struct AppSettings {
     ReadingTheme theme;
-    ViewMode view_mode;   /* Default: VIEW_SINGLE_PAGE (0) */
-    AppLanguage language; /* Default: LANG_AUTO (0) */
-    bool auto_crop;       /* Default: false */
-    bool smart_dark_mode; /* Default: true (preserve color photos in Dark Mode) */
+    ViewMode view_mode;      /* Default: VIEW_SINGLE_PAGE (0) */
+    AppLanguage language;    /* Default: LANG_AUTO (0) */
+    bool auto_crop;          /* Default: false */
+    bool smart_dark_mode;    /* Default: true (preserve color photos in Dark Mode) */
+    bool auto_check_updates; /* Default: true (silent startup check) */
 } AppSettings;
 
 typedef struct HistoryEntry {

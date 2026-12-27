@@ -1427,13 +1427,14 @@ int run_selftest(void) {
         ST_CHECK(ver_ok && host_ok && parse_ok, "auto-updater BCrypt SHA-256, host allowlist & assets[] JSON parsing");
     }
 
-    /* SmartDarkMode settings.json round-trip */
+    /* SmartDarkMode & AutoCheckUpdates settings.json round-trip */
     {
-        AppSettings sd_in = { THEME_DARK, VIEW_SINGLE_PAGE, LANG_ES, false, false };
+        AppSettings sd_in = { THEME_DARK, VIEW_SINGLE_PAGE, LANG_ES, false, false, false };
         storage_save_settings(&sd_in);
         AppSettings sd_out; storage_load_settings(&sd_out);
-        ST_CHECK(!sd_out.smart_dark_mode, "storage settings.json round-trip (SmartDarkMode=false)");
+        ST_CHECK(!sd_out.smart_dark_mode && !sd_out.auto_check_updates, "storage settings.json round-trip (SmartDarkMode=false, AutoCheckUpdates=false)");
         sd_in.smart_dark_mode = true;
+        sd_in.auto_check_updates = true;
         storage_save_settings(&sd_in);
     }
 

@@ -116,6 +116,28 @@ void eng_apply_theme_filter_sse2(uint8_t *bgra, int pixel_count, ReadingTheme th
     eng_apply_theme_filter_sse2_ex(bgra, pixel_count, theme, true);
 }
 
+bool eng_is_dark_page_slice(const uint8_t *bgra, int stride_px, int x0, int y0, int x1, int y1) {
+    if (!bgra || stride_px <= 0 || x1 - x0 < 64 || y1 - y0 < 64) return false;
+    int w = x1 - x0, h = y1 - y0;
+    int dark_cnt = 0, white_cnt = 0, total = 0;
+    for (int gy = 0; gy < 16; gy++) {
+        int y = y0 + (gy * h + h / 2) / 16;
+        if (y >= y1) y = y1 - 1;
+        const uint8_t *row = bgra + (size_t)y * (size_t)stride_px * 4u;
+        for (int gx = 0; gx < 16; gx++) {
+            int x = x0 + (gx * w + w / 2) / 16;
+            if (x >= x1) x = x1 - 1;
+            const uint8_t *p = row + (size_t)x * 4u;
+            int mx = p[0] > p[1] ? p[0] : p[1]; if (p[2] > mx) mx = p[2];
+            int mn = p[0] < p[1] ? p[0] : p[1]; if (p[2] < mn) mn = p[2];
+            if (mx < 90) dark_cnt++;
+            else if (mn > 220) white_cnt++;
+            total++;
+        }
+    }
+    return (total > 0 && dark_cnt * 4 >= total * 3 && white_cnt * 10 <= total);
+}
+
 void eng_fill_rect_bgra(uint8_t *bits, int bw, int bh, int x0, int y0, int x1, int y1, uint32_t bgra) {
     if (x0 < 0) x0 = 0; if (y0 < 0) y0 = 0;
     if (x1 > bw) x1 = bw; if (y1 > bh) y1 = bh;

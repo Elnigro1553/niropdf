@@ -533,6 +533,7 @@ bool app_handle_keydown(AppState *app, HWND hwnd, const MSG *msg) {
     if (ctrl && shift && msg->wParam == 'L') { app_toggle_language(app); return true; }
 
     if (ctrl && !alt) {
+        if (msg->wParam == VK_OEM_COMMA) { app_show_settings_dialog(app); return true; }
         if (msg->wParam == 'O') { app_prompt_open_pdf(app); return true; }
         if (msg->wParam == 'P' && app_has_doc(app)) { app_do_print_active(app); return true; }
         if (msg->wParam == 'W' && app->tabs.active_index >= 0) { app_close_tab(app, app->tabs.active_index); return true; }

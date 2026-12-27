@@ -8,6 +8,7 @@ enum {
     HOME_HIT_NONE = 0,
     HOME_HIT_OPEN,
     HOME_HIT_CONTINUE,
+    HOME_HIT_SETTINGS,
     HOME_HIT_LANG,
     HOME_HIT_ASSOC_PDF,
     HOME_HIT_UPDATE,
@@ -39,6 +40,7 @@ typedef struct HomeViewData {
     int home_hover_kind;
     int home_hover_idx;
     bool checking_update;
+    wchar_t available_update_tag[32];
 } HomeViewData;
 
 void home_ui_draw_progress_bar(HDC hdc, RECT bar_rc, double frac, COLORREF track_col, COLORREF fill_col);

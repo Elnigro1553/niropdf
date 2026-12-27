@@ -355,8 +355,17 @@ static void paint_page_slice(
                 eng->nirocore_pages_rendered++;
                 if (theme != THEME_LIGHT) {
                     int sw = cx1 - cx0;
-                    for (int y = cy0; y < cy1; y++) {
-                        eng_apply_theme_filter_sse2_ex(eng->band_bits + ((size_t)y * (size_t)eng->band_w + (size_t)cx0) * 4, sw, theme, eng->smart_dark_mode);
+                    bool keep_dark = (theme == THEME_DARK && eng->smart_dark_mode &&
+                                      eng_is_dark_page_slice(eng->band_bits, eng->band_w, cx0, cy0, cx1, cy1));
+                    if (keep_dark) {
+                        for (int y = cy0; y < cy1; y++) {
+                            uint8_t *row = eng->band_bits + ((size_t)y * (size_t)eng->band_w + (size_t)cx0) * 4u;
+                            for (int x = 0; x < sw; x++) row[x * 4 + 3] = 255;
+                        }
+                    } else {
+                        for (int y = cy0; y < cy1; y++) {
+                            eng_apply_theme_filter_sse2_ex(eng->band_bits + ((size_t)y * (size_t)eng->band_w + (size_t)cx0) * 4, sw, theme, eng->smart_dark_mode);
+                        }
                     }
                 }
             }
@@ -365,9 +374,9 @@ static void paint_page_slice(
 
     if (!rendered && eng_ensure_fallback_open_unlocked(eng)) {
         float bx0 = 0, by0 = 0, bx1 = 0, by1 = 0;
-        const uint8_t *shm = fallback_client_render_band(
+        const uint8_t *shm = fallback_client_render_band_ex(
             eng->fallback, pidx, view_w, -py0_band, bh,
-            rot_steps, (int)theme, eng->auto_crop, px_per_pt, (float)px0,
+            rot_steps, (int)theme, eng->auto_crop, eng->smart_dark_mode, px_per_pt, (float)px0,
             &bx0, &by0, &bx1, &by1);
         if (shm) {
             eng->fallback_last_use_tick = GetTickCount64();

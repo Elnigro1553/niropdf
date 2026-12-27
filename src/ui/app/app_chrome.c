@@ -600,6 +600,23 @@ static void fill_home_view_data(const AppState *app, HomeViewData *d) {
     d->home_hover_kind = app->home_hover_kind;
     d->home_hover_idx = app->home_hover_idx;
     d->checking_update = app->checking_update;
+    wcsncpy_s(d->available_update_tag, 32, app->available_update_tag, _TRUNCATE);
+}
+
+void app_show_settings_dialog(AppState *app) {
+    AppSettings cur = { app->theme, app->default_view_mode, i18n_get_setting(),
+                        app->auto_crop, app->smart_dark_mode, app->auto_check_updates };
+    bool check_upd = false;
+    if (settings_dialog_show(app->hwnd, &cur, app->available_update_tag, app->checking_update,
+                             app->ui_font, app->dpi_scale, &check_upd)) {
+        app_apply_settings(app, &cur);
+        if (check_upd && !app->checking_update && !app->applying_update) {
+            app->checking_update = true;
+            app->silent_update_check = false;
+            app_invalidate_viewport(app);
+            updater_check_async(app->hwnd);
+        }
+    }
 }
 
 void app_home_hit_test(const AppState *app, int mx, int my, int *out_kind, int *out_idx) {
@@ -629,6 +646,9 @@ bool app_handle_home_click(AppState *app, int mx, int my) {
         case HOME_HIT_CONTINUE:
             if (app->recent_count > 0) app_open_pdf_path(app, app->recent[0].file_path);
             return true;
+        case HOME_HIT_SETTINGS:
+            app_show_settings_dialog(app);
+            return true;
         case HOME_HIT_LANG:
             app_toggle_language(app);
             return true;
@@ -648,6 +668,7 @@ bool app_handle_home_click(AppState *app, int mx, int my) {
         case HOME_HIT_UPDATE:
             if (!app->checking_update && !app->applying_update) {
                 app->checking_update = true;
+                app->silent_update_check = false;
                 app_invalidate_viewport(app);
                 updater_check_async(app->hwnd);
             }
@@ -921,6 +942,8 @@ void app_show_page_context_menu(AppState *app, int screen_x, int screen_y) {
     AppendMenuW(menu, MF_SEPARATOR, 0, NULL);
     AppendMenuW(menu, MF_STRING, IDM_ROT_LEFT, i18n_tr(STR_CTX_ROT_LEFT));
     AppendMenuW(menu, MF_STRING, IDM_ROT_RIGHT, i18n_tr(STR_CTX_ROT_RIGHT));
+    AppendMenuW(menu, MF_SEPARATOR, 0, NULL);
+    AppendMenuW(menu, MF_STRING, IDM_SETTINGS, i18n_tr(STR_CTX_SETTINGS));
 
     TrackPopupMenu(menu, TPM_RIGHTBUTTON, screen_x, screen_y, 0, app->hwnd, NULL);
     DestroyMenu(menu);

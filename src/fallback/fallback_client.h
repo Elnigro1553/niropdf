@@ -31,6 +31,23 @@ bool fallback_client_get_page_bounds(FallbackClient *fc, int32_t page_index, boo
                                      float *x0, float *y0, float *x1, float *y1);
 
 /* Renders page band into returned shared-memory pointer (valid until next render/shutdown). */
+const uint8_t *fallback_client_render_band_ex(
+    FallbackClient *fc,
+    int32_t page_index,
+    int view_w,
+    int band_y,
+    int band_h,
+    int rot_steps,
+    int theme,
+    bool auto_crop,
+    bool smart_dark,
+    double px_per_pt,
+    float origin_x,
+    float *out_bx0,
+    float *out_by0,
+    float *out_bx1,
+    float *out_by1);
+
 const uint8_t *fallback_client_render_band(
     FallbackClient *fc,
     int32_t page_index,

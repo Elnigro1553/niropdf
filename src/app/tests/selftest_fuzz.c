@@ -510,6 +510,88 @@ int bt_run_fuzz_corpus(HANDLE h_out, const wchar_t *test_dir) {
             bt_log(h_out, "[FAIL] visual pixel-diff NiroRender vs niro_fallback (rc=%d MAE=%.2f diff>24=%.2f%%)\n", drc, mae, pct24);
             fails++;
         }
+
+        /* 8. Smart Dark Mode regression: (a) dark cover stays dark, (b) fallback /BM /Multiply preserves 64x64 red photo */
+        wchar_t pdc[MAX_PATH * 2]; swprintf(pdc, MAX_PATH * 2, L"%s\\darkcover.pdf", test_dir);
+        const char *dctxt = "0 0 0 rg 0 0 200 200 re f 0.85 0.65 0.1 rg 80 80 40 40 re f";
+        char dco4[160]; snprintf(dco4, sizeof(dco4), "<< /Length %zu >>\nstream\n%s\nendstream", strlen(dctxt), dctxt);
+        const char *dcp[4] = {
+            "<< /Type /Catalog /Pages 2 0 R >>",
+            "<< /Type /Pages /Count 1 /Kids [ 3 0 R ] >>",
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Contents 4 0 R >>",
+            dco4
+        };
+        char dcbuf[1024]; size_t dcpos = 0, dcoffs[4];
+        dcpos += (size_t)snprintf(dcbuf + dcpos, sizeof(dcbuf) - dcpos, "%%PDF-1.4\n");
+        for (int i = 0; i < 4; i++) { dcoffs[i] = dcpos; dcpos += (size_t)snprintf(dcbuf + dcpos, sizeof(dcbuf) - dcpos, "%d 0 obj\n%s\nendobj\n", i + 1, dcp[i]); }
+        size_t dcxp = dcpos;
+        dcpos += (size_t)snprintf(dcbuf + dcpos, sizeof(dcbuf) - dcpos, "xref\n0 5\n0000000000 65535 f \n");
+        for (int i = 0; i < 4; i++) dcpos += (size_t)snprintf(dcbuf + dcpos, sizeof(dcbuf) - dcpos, "%010zu 00000 n \n", dcoffs[i]);
+        dcpos += (size_t)snprintf(dcbuf + dcpos, sizeof(dcbuf) - dcpos, "trailer\n<< /Size 5 /Root 1 0 R >>\nstartxref\n%zu\n%%%%EOF\n", dcxp);
+
+        wchar_t pfbdk[MAX_PATH * 2]; swprintf(pfbdk, MAX_PATH * 2, L"%s\\fb_darkphoto.pdf", test_dir);
+        size_t img_len = 64u * 64u * 3u;
+        size_t fbcap = img_len + 2048;
+        char *fbbuf = (char *)malloc(fbcap);
+        bool dc_ok = false, fb_dk_ok = false;
+        if (fbbuf) {
+            size_t fp2 = 0, foff[6];
+            const char *fcs = "q /GS1 gs 64 0 0 64 68 68 cm /Im1 Do Q";
+            fp2 += (size_t)snprintf(fbbuf + fp2, fbcap - fp2, "%%PDF-1.4\n");
+            foff[0] = fp2; fp2 += (size_t)snprintf(fbbuf + fp2, fbcap - fp2, "1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n");
+            foff[1] = fp2; fp2 += (size_t)snprintf(fbbuf + fp2, fbcap - fp2, "2 0 obj\n<< /Type /Pages /Count 1 /Kids [ 3 0 R ] >>\nendobj\n");
+            foff[2] = fp2; fp2 += (size_t)snprintf(fbbuf + fp2, fbcap - fp2, "3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Resources << /ExtGState << /GS1 6 0 R >> /XObject << /Im1 5 0 R >> >> /Contents 4 0 R >>\nendobj\n");
+            foff[3] = fp2; fp2 += (size_t)snprintf(fbbuf + fp2, fbcap - fp2, "4 0 obj\n<< /Length %zu >>\nstream\n%s\nendstream\nendobj\n", strlen(fcs), fcs);
+            foff[4] = fp2; fp2 += (size_t)snprintf(fbbuf + fp2, fbcap - fp2, "5 0 obj\n<< /Type /XObject /Subtype /Image /Width 64 /Height 64 /BitsPerComponent 8 /ColorSpace /DeviceRGB /Length %zu >>\nstream\n", img_len);
+            for (size_t px = 0; px < 64u * 64u; px++) { ((uint8_t *)fbbuf)[fp2++] = 220; ((uint8_t *)fbbuf)[fp2++] = 20; ((uint8_t *)fbbuf)[fp2++] = 20; }
+            fp2 += (size_t)snprintf(fbbuf + fp2, fbcap - fp2, "\nendstream\nendobj\n");
+            foff[5] = fp2; fp2 += (size_t)snprintf(fbbuf + fp2, fbcap - fp2, "6 0 obj\n<< /Type /ExtGState /BM /Multiply >>\nendobj\n");
+            size_t fxp = fp2;
+            fp2 += (size_t)snprintf(fbbuf + fp2, fbcap - fp2, "xref\n0 7\n0000000000 65535 f \n");
+            for (int i = 0; i < 6; i++) fp2 += (size_t)snprintf(fbbuf + fp2, fbcap - fp2, "%010zu 00000 n \n", foff[i]);
+            fp2 += (size_t)snprintf(fbbuf + fp2, fbcap - fp2, "trailer\n<< /Size 7 /Root 1 0 R >>\nstartxref\n%zu\n%%%%EOF\n", fxp);
+
+            HDC sdc = GetDC(NULL), mdc = sdc ? CreateCompatibleDC(sdc) : NULL;
+            BITMAPINFO bmi; memset(&bmi, 0, sizeof(bmi));
+            bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+            bmi.bmiHeader.biWidth = 248; bmi.bmiHeader.biHeight = -248;
+            bmi.bmiHeader.biPlanes = 1; bmi.bmiHeader.biBitCount = 32; bmi.bmiHeader.biCompression = BI_RGB;
+            void *bits = NULL;
+            HBITMAP bmp = mdc ? CreateDIBSection(mdc, &bmi, DIB_RGB_COLORS, &bits, NULL, 0) : NULL;
+            HGDIOBJ obmp = bmp ? SelectObject(mdc, bmp) : NULL;
+            PdfEngineState *edk = pdf_engine_create(NIRO_MUPDF_STORE_BYTES);
+            if (edk && bmp && bits) {
+                pdf_engine_set_smart_dark_mode(edk, true);
+                if (fuzz_write_pdf_raw(pdc, dcbuf, dcpos) && pdf_engine_open_ex(edk, pdc, NULL, &pc, &pw, &ph, &npw, err, 128)) {
+                    ViewportLayout dvp; viewport_init(&dvp, pc, pw, ph);
+                    pdf_engine_paint_single_page(edk, mdc, 0, 248, 248, &dvp, 0, 0, 0, 1.0, THEME_DARK, NULL, 0, -1, NULL);
+                    GdiFlush();
+                    const uint8_t *px = (const uint8_t *)bits + ((size_t)40 * 248u + 40u) * 4u;
+                    dc_ok = (px[2] < 60 && px[1] < 60 && px[0] < 60);
+                    viewport_free(&dvp); pdf_engine_close(edk);
+                }
+                if (fuzz_write_file(pfbdk, fbbuf, fp2) && pdf_engine_open_ex(edk, pfbdk, NULL, &pc, &pw, &ph, &npw, err, 128)) {
+                    ViewportLayout dvp; viewport_init(&dvp, pc, pw, ph);
+                    pdf_engine_paint_single_page(edk, mdc, 0, 248, 248, &dvp, 0, 0, 0, 1.0, THEME_DARK, NULL, 0, -1, NULL);
+                    GdiFlush();
+                    const uint8_t *edge = (const uint8_t *)bits + ((size_t)40 * 248u + 40u) * 4u;
+                    const uint8_t *mid  = (const uint8_t *)bits + ((size_t)124 * 248u + 124u) * 4u;
+                    fb_dk_ok = (edge[2] < 60 && edge[1] < 60 && edge[0] < 60) && (mid[2] > 180 && mid[0] < 60);
+                    if (!fb_dk_ok) bt_log(h_out, "  [DIAG fb_dk] edge=(%u,%u,%u) mid=(%u,%u,%u)\n", edge[2], edge[1], edge[0], mid[2], mid[1], mid[0]);
+                    viewport_free(&dvp); pdf_engine_close(edk);
+                }
+            }
+            if (edk) pdf_engine_destroy(edk);
+            if (obmp) SelectObject(mdc, obmp);
+            if (bmp) DeleteObject(bmp);
+            if (mdc) DeleteDC(mdc);
+            if (sdc) ReleaseDC(NULL, sdc);
+            free(fbbuf);
+        }
+        if (dc_ok) bt_log(h_out, "[PASS] Smart Dark Mode keeps dark covers dark instead of inverting to white\n");
+        else { bt_log(h_out, "[FAIL] Smart Dark Mode dark cover preservation\n"); fails++; }
+        if (fb_dk_ok) bt_log(h_out, "[PASS] Smart Dark Mode in fallback worker preserves 64x64 color photos\n");
+        else { bt_log(h_out, "[FAIL] Smart Dark Mode fallback photo preservation\n"); fails++; }
     }
 
     free(bgra);
