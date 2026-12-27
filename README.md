@@ -2,7 +2,7 @@
 
 Lector de PDF nativo en **C puro (C17)** + **Win32 GDI** con motor híbrido zero-copy **`NiroCore`** (**0 bytes de MuPDF enlazados** en `niropdf.exe`, solo `zlib` + `FreeType slim` + `libjpeg`) y worker aislado **`niro_fallback.exe`** (MuPDF 1.28.7 *stripped* en sandbox **Low Integrity + Job Object** bajo demanda únicamente para PDFs cifrados, dañados o páginas complejas como `JPXDecode`). Diseñado a partir de la referencia de **`Elnigro1553/niropdf`** para lectura rápida y estudio.
 
-- **`niropdf.exe`:** **`1.37 MB`** (7 DLLs nativas de Windows, **cero MuPDF**).
+- **`niropdf.exe`:** **`1.38 MB`** (7 DLLs nativas de Windows, **cero MuPDF**).
 - **`niro_fallback.exe`:** **`4.23 MB`** (proceso separado, **0 MB** en RAM en libros normales; se cierra al cerrar el documento).
 - **Paquete portable (`NiroPdf-Native-win-x64.zip`):** **`3.16 MB`**.
 
@@ -20,7 +20,7 @@ Lector de PDF nativo en **C puro (C17)** + **Win32 GDI** con motor híbrido zero
   - **Índice:** caja de filtro en vivo tolerante a tildes (respetando `ñ`), conservación de ancestros y auto-expansión (hasta 250 nodos).
   - **Miniaturas:** vista virtualizada con caché LRU de 16 entradas bajo demanda.
   - **Resultados:** lista virtualizada con número de página y fragmento de contexto real con la coincidencia resaltada (accesible desde el botón **`≡`** de la búsqueda flotante).
-- **Búsqueda flotante multi-hilo (`Ctrl+F`, `F3`/`Shift+F3`, `Aa`):** hasta 4 hilos sin bloqueos sobre el PDF mapeado en `NiroCore` (`mmap`), tolerante a tildes, con índice de trigramas en disco (`%LocalAppData%\LectorPdf\idx\<fnv64>.nidx`, 32 B/página, 0 KB en reposo) y debounce de 260 ms. Los resultados se almacenan con `SearchMatch` de **20 bytes** y un arreglo paralelo de fragmentos que se libera al cerrar la búsqueda.
+- **Búsqueda flotante multi-hilo (`Ctrl+F`, `F3`/`Shift+F3`, `Aa`):** hasta 2 hilos en un heap privado destruible (`HeapCreate`/`HeapDestroy`) sin bloqueos sobre el PDF mapeado en `NiroCore` (`mmap`), `inflateReset` reutilizable, tolerante a tildes, con índice de trigramas en disco (`%LocalAppData%\LectorPdf\idx\<fnv64>.nidx`, 32 B/página, 0 KB en reposo) y debounce de 260 ms. Los resultados se almacenan con `SearchMatch` de **20 bytes** y un arreglo paralelo de fragmentos que se libera al cerrar la búsqueda.
 - **Apéndices en ventana flotante (`Ctrl+Shift+A`):** marca páginas clave y consúltalas en paralelo con opción de **`Fijar`** siempre encima.
 - **Sesiones de lectura y progreso:** pantalla de Inicio con documentos recientes (`history.json`, barra de progreso, fecha relativa y limpieza individual o total) y planes diarios con cronómetro en la barra inferior (`sessions.json`).
 
@@ -78,21 +78,22 @@ Lector de PDF nativo en **C puro (C17)** + **Win32 GDI** con motor híbrido zero
 
 | Métrica | NiroPDF WPF (`v1.0.3`) | Native C `v2.1.1` (MuPDF) | **Nivel 5 `NiroCore` (C17)** |
 | :--- | :---: | :---: | :---: |
-| **Tamaño del `.exe` principal** | ~8 MB (+ .NET 10) | 4.73 MB | **1.37 MB** (+ `niro_fallback.exe` 4.23 MB) |
-| **Apertura (4,266 págs.)** | — | 89.41 ms | **14.79 ms** (**6.0x más rápido**) |
-| **Carga de Índice (2,570 nodos)** | — | 78.12 ms | **6.57 ms** (**11.9x más rápido**) |
-| **Render p.1 (Claro)** | — | 3.00 ms | **2.14 ms** |
-| **Render p.2501 (Claro / Sepia / Oscuro)** | — | 11.41 / 11.30 / 11.77 ms | **11.08 / 11.15 / 9.89 ms** |
-| **Continuo p.2501 (Claro)** | — | 10.43 ms | **9.92 ms** |
+| **Tamaño del `.exe` principal** | ~8 MB (+ .NET 10) | 4.73 MB | **1.38 MB** (+ `niro_fallback.exe` 4.23 MB) |
+| **Apertura (4,266 págs.)** | — | 83.01 ms | **14.18 ms** (**5.9x más rápido**) |
+| **Carga de Índice (2,570 nodos)** | — | 83.06 ms | **5.59 ms** (**14.9x más rápido**) |
+| **Tabla XRef compacta** | — | — | **176.0 KB** (22,602 entradas × 8 B) |
+| **Render p.1 (Claro)** | — | 3.16 ms | **1.43 ms** (**2.2x más rápido**) |
+| **Render p.2501 (Claro / Sepia / Oscuro)** | — | 13.57 / 12.33 / 12.38 ms | **12.17 / 10.28 / 8.78 ms** |
+| **Continuo p.2501 (Claro)** | — | 12.43 ms | **12.53 ms** |
 | **Heap MuPDF en `niropdf.exe`** | — | 1.48 MB Live / 8.56 MB Peak | **0.00 MB / 0.00 MB** (`fb_pages=0`) |
-| **RAM arranque / tras abrir+índice** | — | — | **1.44 MB / 2.84 MB Priv** |
-| **RAM reposo (recortada, post-render)** | ~150 MB | 0.08 MB WS\* / 8.70 MB Priv | **0.08 MB WS\* / 6.47 MB Priv** |
-| **Búsqueda `"jesus"` 1.er resultado** | — | 2,224 ms | **104.05 ms frío / 99.11 ms tibio** (**22.4x**) |
-| **Búsqueda `"jesus"` total** | — | 9,173 ms | **431.36 ms frío / 391.35 ms tibio** (**23.4x**) |
+| **RAM tras abrir + índice** | — | 8.98 MB Priv | **2.48 MB Priv** (**-72.4%**) |
+| **RAM reposo (recortada, post-render)** | ~150 MB | 0.08 MB WS\* / 8.73 MB Priv | **0.08 MB WS\* / 2.70 MB Priv** (**-69.1%**) |
+| **Búsqueda `"jesus"` 1.er resultado** | — | 2,095 ms | **154.99 ms frío / 150.33 ms tibio** (**13.9x**) |
+| **Búsqueda `"jesus"` total** | — | 8,410 ms | **703.79 ms frío / 608.64 ms tibio** (**13.8x**) |
 | **Coincidencias `"jesus"`** | — | 2,360 | **2,352** |
-| **Búsqueda rara `"melquisedec"` (84 hits)** | — | — | **416.31 ms** |
-| **PICO TOTAL buscando `"jesus"` (4 hilos)** | **~260 MB** | 8.56 MB WS\* / 14.67 MB Priv | **29.60 MB WS / 15.26 MB Priv** |
-| **RAM TOTAL tras finalizar búsqueda** | **~260 MB (no baja)** | 0.08 MB WS\* / 13.77 MB Priv | **0.08 MB WS\* / 9.85 MB Priv** |
+| **Búsqueda rara `"melquisedec"` (84 hits)** | — | — | **574.66 ms** |
+| **PICO TOTAL buscando `"jesus"` (2 hilos)** | **~260 MB** | 8.25 MB WS\* / 14.16 MB Priv | **7.24 MB WS\* / 9.23 MB Priv** (**-34.8% Priv**) |
+| **RAM TOTAL tras finalizar búsqueda** | **~260 MB (no baja)** | 0.08 MB WS\* / 11.49 MB Priv | **0.08 MB WS\* / 2.91 MB Priv** (**-74.7%**) |
 
 *\*`EmptyWorkingSet` solicita a Windows liberar las páginas frías del Working Set; los **Private Bytes** reflejan la memoria realmente comprometida por el proceso.*
 

@@ -14,6 +14,7 @@ typedef struct NiroRenderState NiroRenderState;
 NiroRenderState *niro_render_create(void);
 void niro_render_destroy(NiroRenderState *rs);
 void niro_render_clear_cache(NiroRenderState *rs);
+void niro_render_trim(NiroRenderState *rs);
 
 /* Renders a full page slice into caller-owned BGRA32 buffer (buf_w x band_h).
  * Clears the page background inside [px0..px1, py0..py1] to pure white first.

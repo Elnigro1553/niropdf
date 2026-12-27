@@ -90,7 +90,17 @@ static uint32_t bytes_to_u32_be(const uint8_t *b, int n) {
     return v;
 }
 
-static void add_cid_uni(NiroFontInfo *fi, uint32_t code, uint32_t uni, uint32_t *cap) {
+static void *nf_realloc(HANDLE heap, void *ptr, size_t bytes) {
+    if (heap) return ptr ? HeapReAlloc(heap, 0, ptr, bytes) : HeapAlloc(heap, 0, bytes);
+    return realloc(ptr, bytes);
+}
+static void nf_free(HANDLE heap, void *ptr) {
+    if (!ptr) return;
+    if (heap) HeapFree(heap, 0, ptr);
+    else free(ptr);
+}
+
+static void add_cid_uni(NiroFontInfo *fi, HANDLE heap, uint32_t code, uint32_t uni, uint32_t *cap) {
     if (code < 256 && !fi->is_type0) {
         fi->uni_map[code] = uni;
         return;
@@ -99,7 +109,7 @@ static void add_cid_uni(NiroFontInfo *fi, uint32_t code, uint32_t uni, uint32_t 
     if (code < 256) fi->uni_map[code] = uni;
     if (fi->cid_to_uni_count >= *cap) {
         uint32_t ncap = *cap ? (*cap * 2) : 64;
-        NiroUniPair *np = (NiroUniPair *)realloc(fi->cid_to_uni, (size_t)ncap * sizeof(NiroUniPair));
+        NiroUniPair *np = (NiroUniPair *)nf_realloc(heap, fi->cid_to_uni, (size_t)ncap * sizeof(NiroUniPair));
         if (!np) return;
         fi->cid_to_uni = np;
         *cap = ncap;
@@ -109,11 +119,32 @@ static void add_cid_uni(NiroFontInfo *fi, uint32_t code, uint32_t uni, uint32_t 
     fi->cid_to_uni_count++;
 }
 
+static void add_diff_entry(NiroFontInfo *fi, HANDLE heap, uint8_t code, const char *gname, uint16_t *cap) {
+    if (!gname || !gname[0]) return;
+    for (uint16_t i = 0; i < fi->diff_count; i++) {
+        if (fi->diff_names[i].code == code) {
+            strncpy_s(fi->diff_names[i].glyph_name, 31, gname, _TRUNCATE);
+            return;
+        }
+    }
+    if (fi->diff_count >= *cap) {
+        uint16_t ncap = *cap ? (uint16_t)(*cap * 2) : 8;
+        if (ncap > 256) ncap = 256;
+        NiroDiffEntry *nd = (NiroDiffEntry *)nf_realloc(heap, fi->diff_names, (size_t)ncap * sizeof(NiroDiffEntry));
+        if (!nd) return;
+        fi->diff_names = nd;
+        *cap = ncap;
+    }
+    fi->diff_names[fi->diff_count].code = code;
+    strncpy_s(fi->diff_names[fi->diff_count].glyph_name, 31, gname, _TRUNCATE);
+    fi->diff_count++;
+}
+
 static int cmp_uni_pair(const void *a, const void *b) {
     return (int)((const NiroUniPair *)a)->code - (int)((const NiroUniPair *)b)->code;
 }
 
-static void parse_tounicode_cmap(NiroFontInfo *fi, const uint8_t *cmap, size_t len) {
+static void parse_tounicode_cmap(NiroFontInfo *fi, HANDLE heap, const uint8_t *cmap, size_t len) {
     uint32_t cap = 0;
     size_t pos = 0;
     while (pos < len) {
@@ -141,7 +172,7 @@ static void parse_tounicode_cmap(NiroFontInfo *fi, const uint8_t *cmap, size_t l
                 if (sn > 0 && dn >= 2) {
                     uint32_t code = bytes_to_u32_be(sb, sn);
                     uint32_t uni = ((uint32_t)db[0] << 8) | db[1];
-                    if (uni != 0) add_cid_uni(fi, code, uni, &cap);
+                    if (uni != 0) add_cid_uni(fi, heap, code, uni, &cap);
                 }
                 s = dst_end;
             }
@@ -177,7 +208,7 @@ static void parse_tounicode_cmap(NiroFontInfo *fi, const uint8_t *cmap, size_t l
                             int dn = parse_hex_bytes_u32(elem, db, 8);
                             if (dn >= 2) {
                                 uint32_t uni = ((uint32_t)db[0] << 8) | db[1];
-                                if (uni != 0) add_cid_uni(fi, c, uni, &cap);
+                                if (uni != 0) add_cid_uni(fi, heap, c, uni, &cap);
                             }
                         }
                     } else {
@@ -186,7 +217,7 @@ static void parse_tounicode_cmap(NiroFontInfo *fi, const uint8_t *cmap, size_t l
                         if (dn >= 2) {
                             uint32_t uni = ((uint32_t)db[0] << 8) | db[1];
                             for (uint32_t c = lo; c <= hi; c++, uni++) {
-                                if (uni != 0) add_cid_uni(fi, c, uni, &cap);
+                                if (uni != 0) add_cid_uni(fi, heap, c, uni, &cap);
                             }
                         }
                     }
@@ -216,13 +247,17 @@ static void init_default_widths(NiroFontInfo *fi) {
     }
 }
 
-static void populate_font_info(NiroFontInfo *fi, const NiroCoreDoc *doc, uint32_t font_obj_num) {
+static void populate_font_info(NiroFontInfo *fi, const NiroCoreDoc *doc, uint32_t font_obj_num,
+                               HANDLE heap, bool for_render, NiroInflateCtx *ic) {
     memset(fi, 0, sizeof(*fi));
     fi->obj_num = font_obj_num;
     for (int i = 0; i < 256; i++) fi->uni_map[i] = niro_winansi_to_unicode((uint8_t)i);
     init_default_widths(fi);
 
     NiroBuf fbuf = {0}, tmp = {0}, tmp2 = {0};
+    niro_buf_init_heap(&fbuf, heap);
+    niro_buf_init_heap(&tmp, heap);
+    niro_buf_init_heap(&tmp2, heap);
     NiroSpan fdict = {0};
     if (!niro_core_get_obj(doc, font_obj_num, &fbuf, &fdict)) {
         niro_buf_free(&fbuf);
@@ -268,7 +303,7 @@ static void populate_font_info(NiroFontInfo *fi, const NiroCoreDoc *doc, uint32_
                 }
             }
             if (niro_pdf_dict_get(rv, "Differences", &ev) && niro_core_resolve_val(doc, ev, &tmp2, &ev)) {
-                if (!fi->diff_names) fi->diff_names = (NiroDiffEntry *)calloc(256, sizeof(NiroDiffEntry));
+                uint16_t diff_cap = 0;
                 NiroSpan dc = ev, elem = {0};
                 int code = 0;
                 while (niro_pdf_array_next(&dc, &elem)) {
@@ -276,7 +311,7 @@ static void populate_font_info(NiroFontInfo *fi, const NiroCoreDoc *doc, uint32_
                     if (elem.len > 0 && elem.ptr[0] == '/') {
                         char gname[32] = {0};
                         if (niro_pdf_parse_name(elem, gname, sizeof(gname), NULL) && code >= 0 && code < 256) {
-                            if (fi->diff_names) strncpy_s(fi->diff_names[code].glyph_name, 32, gname, _TRUNCATE);
+                            if (for_render) add_diff_entry(fi, heap, (uint8_t)code, gname, &diff_cap);
                             uint32_t u = niro_agl_to_unicode(gname);
                             if (u > 0) fi->uni_map[code] = u;
                             code++;
@@ -310,7 +345,7 @@ static void populate_font_info(NiroFontInfo *fi, const NiroCoreDoc *doc, uint32_
     /* FontDescriptor (embedded FontFile / FontFile2 / FontFile3 + MissingWidth) */
     uint32_t fd_obj = 0, g = 0;
     NiroSpan fd_dict = {0};
-    if (niro_pdf_dict_get(fdict, "FontDescriptor", &v) && niro_core_resolve_val(doc, v, &tmp, &fd_dict)) {
+    if (for_render && niro_pdf_dict_get(fdict, "FontDescriptor", &v) && niro_core_resolve_val(doc, v, &tmp, &fd_dict)) {
         NiroSpan ff = {0};
         double mw = 0.0;
         if (niro_pdf_dict_get(fd_dict, "MissingWidth", &ff) && niro_pdf_parse_number(ff, &mw, NULL) && mw > 0.0) {
@@ -334,8 +369,9 @@ static void populate_font_info(NiroFontInfo *fi, const NiroCoreDoc *doc, uint32_
             if (niro_pdf_dict_get(rv, "DW", &dv) && niro_pdf_parse_number(dv, &dw, NULL) && dw > 0.0) {
                 fi->missing_width = (float)dw;
             }
-            if (fi->font_file_obj == 0 && niro_pdf_dict_get(rv, "FontDescriptor", &dv)) {
+            if (for_render && fi->font_file_obj == 0 && niro_pdf_dict_get(rv, "FontDescriptor", &dv)) {
                 NiroBuf dtmp = {0};
+                niro_buf_init_heap(&dtmp, heap);
                 NiroSpan dfd = {0};
                 if (niro_core_resolve_val(doc, dv, &dtmp, &dfd)) {
                     NiroSpan ff = {0};
@@ -358,10 +394,11 @@ static void populate_font_info(NiroFontInfo *fi, const NiroCoreDoc *doc, uint32_
     if (niro_pdf_dict_get(fdict, "ToUnicode", &v) && niro_pdf_parse_ref(v, &tu_obj, &g, NULL)) {
         NiroSpan tu_body = {0}, tu_dict = {0}, tu_raw = {0};
         NiroBuf tu_dec = {0};
+        niro_buf_init_heap(&tu_dec, heap);
         if (niro_core_get_obj(doc, tu_obj, &tmp, &tu_body) &&
             niro_core_read_stream(doc, tu_body, &tu_dict, &tu_raw, NULL) &&
-            niro_core_decompress_stream(doc, tu_dict, tu_raw, &tu_dec)) {
-            parse_tounicode_cmap(fi, tu_dec.data, tu_dec.len);
+            niro_core_decompress_stream_z(doc, tu_dict, tu_raw, &tu_dec, ic)) {
+            parse_tounicode_cmap(fi, heap, tu_dec.data, tu_dec.len);
         }
         niro_buf_free(&tu_dec);
     }
@@ -375,19 +412,32 @@ void niro_font_cache_init(NiroFontCache *fc) {
     if (fc) memset(fc, 0, sizeof(*fc));
 }
 
-void niro_font_cache_free(NiroFontCache *fc) {
+void niro_font_cache_init_heap(NiroFontCache *fc, HANDLE heap) {
     if (!fc) return;
-    for (int i = 0; i < NIRO_FONT_CACHE_SLOTS; i++) {
-        free(fc->slots[i].diff_names);
-        free(fc->slots[i].cid_to_uni);
-    }
     memset(fc, 0, sizeof(*fc));
+    fc->heap = heap;
 }
 
-const NiroFontInfo *niro_font_cache_get(NiroFontCache *fc, const NiroCoreDoc *doc, uint32_t font_obj_num) {
+void niro_font_cache_free(NiroFontCache *fc) {
+    if (!fc) return;
+    HANDLE h = fc->heap;
+    for (int i = 0; i < NIRO_FONT_CACHE_SLOTS; i++) {
+        nf_free(h, fc->slots[i].diff_names);
+        nf_free(h, fc->slots[i].cid_to_uni);
+    }
+    memset(fc, 0, sizeof(*fc));
+    fc->heap = h;
+}
+
+const NiroFontInfo *niro_font_cache_get_ex(NiroFontCache *fc, const NiroCoreDoc *doc, uint32_t font_obj_num,
+                                           bool for_render, NiroInflateCtx *ic) {
     if (!fc || !doc || font_obj_num == 0) return NULL;
     for (int i = 0; i < NIRO_FONT_CACHE_SLOTS; i++) {
         if (fc->slots[i].obj_num == font_obj_num) {
+            if (for_render && !fc->slots[i].font_file_obj && !fc->slots[i].diff_names) {
+                /* Re-populate only if cached for search and now needed for rendering */
+                break;
+            }
             fc->slots[i].last_use = ++fc->tick;
             return &fc->slots[i];
         }
@@ -395,14 +445,27 @@ const NiroFontInfo *niro_font_cache_get(NiroFontCache *fc, const NiroCoreDoc *do
     int victim = 0;
     uint32_t oldest = UINT32_MAX;
     for (int i = 0; i < NIRO_FONT_CACHE_SLOTS; i++) {
+        if (fc->slots[i].obj_num == font_obj_num) { victim = i; break; }
         if (fc->slots[i].obj_num == 0) { victim = i; break; }
         if (fc->slots[i].last_use < oldest) { oldest = fc->slots[i].last_use; victim = i; }
     }
-    free(fc->slots[victim].diff_names);
-    free(fc->slots[victim].cid_to_uni);
-    populate_font_info(&fc->slots[victim], doc, font_obj_num);
+    nf_free(fc->heap, fc->slots[victim].diff_names);
+    nf_free(fc->heap, fc->slots[victim].cid_to_uni);
+    populate_font_info(&fc->slots[victim], doc, font_obj_num, fc->heap, for_render, ic);
     fc->slots[victim].last_use = ++fc->tick;
     return &fc->slots[victim];
+}
+
+const NiroFontInfo *niro_font_cache_get(NiroFontCache *fc, const NiroCoreDoc *doc, uint32_t font_obj_num) {
+    return niro_font_cache_get_ex(fc, doc, font_obj_num, true, NULL);
+}
+
+const char *niro_font_get_diff_name(const NiroFontInfo *fi, uint32_t code) {
+    if (!fi || !fi->diff_names || fi->diff_count == 0 || code >= 256) return NULL;
+    for (uint16_t i = 0; i < fi->diff_count; i++) {
+        if (fi->diff_names[i].code == (uint8_t)code) return fi->diff_names[i].glyph_name;
+    }
+    return NULL;
 }
 
 uint32_t niro_font_decode_code(const NiroFontInfo *fi, uint32_t code, float *out_width_1000) {

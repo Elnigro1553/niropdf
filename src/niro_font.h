@@ -10,7 +10,8 @@ typedef struct NiroUniPair {
 } NiroUniPair;
 
 typedef struct NiroDiffEntry {
-    char glyph_name[32];
+    uint8_t code;
+    char glyph_name[31];
 } NiroDiffEntry;
 
 typedef struct NiroFontInfo {
@@ -40,26 +41,34 @@ typedef struct NiroFontInfo {
     float missing_width;
     bool has_custom_widths;
 
-    /* Optional /Differences glyph names (only allocated if /Differences present) */
-    NiroDiffEntry *diff_names; /* 256 entries if non-NULL */
+    /* Compact sparse /Differences glyph names (only allocated for render when /Differences present) */
+    NiroDiffEntry *diff_names;
+    uint16_t diff_count;
 
     /* Optional 2-byte ToUnicode table for Type0/CID fonts */
     NiroUniPair *cid_to_uni;
     uint32_t cid_to_uni_count;
 } NiroFontInfo;
 
-#define NIRO_FONT_CACHE_SLOTS 32
+#define NIRO_FONT_CACHE_SLOTS 16
 
 typedef struct NiroFontCache {
     NiroFontInfo slots[NIRO_FONT_CACHE_SLOTS];
     uint32_t tick;
+    HANDLE heap;
 } NiroFontCache;
 
 void niro_font_cache_init(NiroFontCache *fc);
+void niro_font_cache_init_heap(NiroFontCache *fc, HANDLE heap);
 void niro_font_cache_free(NiroFontCache *fc);
 
 /* Resolves & caches font dictionary metadata (thread-local cache, lock-free reads from NiroCoreDoc) */
 const NiroFontInfo *niro_font_cache_get(NiroFontCache *fc, const NiroCoreDoc *doc, uint32_t font_obj_num);
+const NiroFontInfo *niro_font_cache_get_ex(NiroFontCache *fc, const NiroCoreDoc *doc, uint32_t font_obj_num,
+                                           bool for_render, NiroInflateCtx *ic);
+
+/* Looks up a sparse /Differences glyph name for `code` (returns NULL if absent). */
+const char *niro_font_get_diff_name(const NiroFontInfo *fi, uint32_t code);
 
 /* Decodes a single code (1-byte or 2-byte for Type0) to Unicode codepoint + advance width (1/1000 em). */
 uint32_t niro_font_decode_code(const NiroFontInfo *fi, uint32_t code, float *out_width_1000);

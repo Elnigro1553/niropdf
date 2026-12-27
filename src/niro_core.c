@@ -68,7 +68,13 @@ bool niro_buf_reserve(NiroBuf *b, size_t need) {
         if (ncap > (SIZE_MAX >> 1)) { ncap = need; break; }
         ncap *= 2;
     }
-    uint8_t *np = (uint8_t *)realloc(b->data, ncap);
+    uint8_t *np;
+    if (b->heap) {
+        np = (uint8_t *)(b->data ? HeapReAlloc(b->heap, 0, b->data, ncap)
+                                 : HeapAlloc(b->heap, 0, ncap));
+    } else {
+        np = (uint8_t *)realloc(b->data, ncap);
+    }
     if (!np) return false;
     b->data = np;
     b->cap = ncap;
@@ -459,18 +465,69 @@ bool niro_pdf_decode_text_string(NiroSpan raw_bytes, wchar_t *out_w, size_t cap)
 
 /* --- Flate / ASCIIHex / ASCII85 / Predictor decompression --- */
 
-static bool inflate_zlib(const uint8_t *src, size_t src_len, NiroBuf *out) {
+/* --- Reusable zlib inflate context --- */
+
+struct NiroInflateCtx {
+    HANDLE heap;
+    z_stream zs;
+    bool initialized;
+};
+
+static voidpf nr_z_alloc(voidpf opaque, uInt items, uInt size) {
+    SIZE_T bytes = (SIZE_T)items * (SIZE_T)size;
+    HANDLE h = (HANDLE)opaque;
+    return h ? HeapAlloc(h, 0, bytes) : malloc((size_t)bytes);
+}
+
+static void nr_z_free(voidpf opaque, voidpf address) {
+    if (!address) return;
+    HANDLE h = (HANDLE)opaque;
+    if (h) HeapFree(h, 0, address);
+    else free(address);
+}
+
+NiroInflateCtx *niro_inflate_ctx_create(HANDLE heap) {
+    NiroInflateCtx *ic = (NiroInflateCtx *)(heap ? HeapAlloc(heap, HEAP_ZERO_MEMORY, sizeof(NiroInflateCtx))
+                                                 : calloc(1, sizeof(NiroInflateCtx)));
+    if (!ic) return NULL;
+    ic->heap = heap;
+    return ic;
+}
+
+void niro_inflate_ctx_destroy(NiroInflateCtx *ic) {
+    if (!ic) return;
+    if (ic->initialized) inflateEnd(&ic->zs);
+    HANDLE h = ic->heap;
+    if (h) HeapFree(h, 0, ic);
+    else free(ic);
+}
+
+static bool inflate_zlib_ctx(const uint8_t *src, size_t src_len, NiroBuf *out, NiroInflateCtx *ic) {
     if (!src || src_len == 0 || !out) return false;
     niro_buf_reset(out);
     if (!niro_buf_reserve(out, src_len < 1024 ? 4096 : src_len * 3)) return false;
 
-    z_stream zs;
-    memset(&zs, 0, sizeof(zs));
-    zs.next_in = (Bytef *)src;
-    zs.avail_in = (uInt)(src_len > 0xFFFFFFFFULL ? 0xFFFFFFFFU : src_len);
+    z_stream local_zs;
+    z_stream *zs = ic ? &ic->zs : &local_zs;
+    bool using_ctx = (ic != NULL);
 
-    int rc = inflateInit(&zs);
-    if (rc != Z_OK) return false;
+    if (using_ctx && ic->initialized) {
+        if (inflateReset(zs) != Z_OK) {
+            inflateEnd(zs);
+            ic->initialized = false;
+        }
+    }
+    if (!using_ctx || !ic->initialized) {
+        memset(zs, 0, sizeof(*zs));
+        zs->zalloc = nr_z_alloc;
+        zs->zfree  = nr_z_free;
+        zs->opaque = (voidpf)(using_ctx ? ic->heap : out->heap);
+        if (inflateInit(zs) != Z_OK) return false;
+        if (using_ctx) ic->initialized = true;
+    }
+
+    zs->next_in = (Bytef *)src;
+    zs->avail_in = (uInt)(src_len > 0xFFFFFFFFULL ? 0xFFFFFFFFU : src_len);
 
     bool ok = false;
     const size_t max_out = 64u * 1024u * 1024u; /* 64 MB safety cap */
@@ -481,37 +538,40 @@ static bool inflate_zlib(const uint8_t *src, size_t src_len, NiroBuf *out) {
         }
         size_t avail = out->cap - out->len - 1;
         if (avail > 0x10000000ULL) avail = 0x10000000ULL;
-        zs.next_out = (Bytef *)(out->data + out->len);
-        zs.avail_out = (uInt)avail;
-        rc = inflate(&zs, Z_NO_FLUSH);
-        out->len = (size_t)zs.total_out;
+        zs->next_out = (Bytef *)(out->data + out->len);
+        zs->avail_out = (uInt)avail;
+        int rc = inflate(zs, Z_NO_FLUSH);
+        out->len = (size_t)zs->total_out;
         if (rc == Z_STREAM_END) { ok = true; break; }
         if (rc == Z_OK) continue;
         if (rc == Z_BUF_ERROR && out->len > 0) { ok = true; break; }
-        /* Fallback: retry raw deflate if missing zlib header */
         break;
     }
-    inflateEnd(&zs);
+    if (!using_ctx) inflateEnd(zs);
 
     if (!ok && out->len == 0 && src_len >= 2) {
-        memset(&zs, 0, sizeof(zs));
-        zs.next_in = (Bytef *)src;
-        zs.avail_in = (uInt)(src_len > 0xFFFFFFFFULL ? 0xFFFFFFFFU : src_len);
-        if (inflateInit2(&zs, -MAX_WBITS) == Z_OK) {
+        z_stream rzs;
+        memset(&rzs, 0, sizeof(rzs));
+        rzs.zalloc = nr_z_alloc;
+        rzs.zfree  = nr_z_free;
+        rzs.opaque = (voidpf)(using_ctx ? ic->heap : out->heap);
+        rzs.next_in = (Bytef *)src;
+        rzs.avail_in = (uInt)(src_len > 0xFFFFFFFFULL ? 0xFFFFFFFFU : src_len);
+        if (inflateInit2(&rzs, -MAX_WBITS) == Z_OK) {
             niro_buf_reset(out);
             for (;;) {
                 if (out->len >= max_out) break;
                 if (out->cap - out->len < 4096) {
                     if (!niro_buf_reserve(out, out->cap * 2)) break;
                 }
-                zs.next_out = (Bytef *)(out->data + out->len);
-                zs.avail_out = (uInt)(out->cap - out->len - 1);
-                rc = inflate(&zs, Z_NO_FLUSH);
-                out->len = (size_t)zs.total_out;
+                rzs.next_out = (Bytef *)(out->data + out->len);
+                rzs.avail_out = (uInt)(out->cap - out->len - 1);
+                int rc = inflate(&rzs, Z_NO_FLUSH);
+                out->len = (size_t)rzs.total_out;
                 if (rc == Z_STREAM_END) { ok = true; break; }
                 if (rc != Z_OK) break;
             }
-            inflateEnd(&zs);
+            inflateEnd(&rzs);
         }
     }
     if (out->data && out->len < out->cap) out->data[out->len] = '\0';
@@ -539,7 +599,8 @@ static bool apply_predictor(NiroBuf *buf, int predictor, int cols, int colors, i
         size_t stride = row_bytes + 1;
         size_t rows = buf->len / stride;
         if (rows == 0) return true;
-        uint8_t *out = (uint8_t *)malloc(rows * row_bytes + 1);
+        uint8_t *out = (uint8_t *)(buf->heap ? HeapAlloc(buf->heap, 0, rows * row_bytes + 1)
+                                             : malloc(rows * row_bytes + 1));
         if (!out) return false;
         for (size_t r = 0; r < rows; r++) {
             uint8_t ftype = buf->data[r * stride];
@@ -561,7 +622,8 @@ static bool apply_predictor(NiroBuf *buf, int predictor, int cols, int colors, i
                 }
             }
         }
-        free(buf->data);
+        if (buf->heap) HeapFree(buf->heap, 0, buf->data);
+        else free(buf->data);
         buf->data = out;
         buf->len = rows * row_bytes;
         buf->cap = buf->len + 1;
@@ -812,7 +874,7 @@ static bool parse_xref_stream(NiroCoreDoc *doc, uint64_t offset, int depth) {
         char fname[64] = {0};
         if (niro_pdf_parse_name(flt, fname, sizeof(fname), NULL) &&
             (strcmp(fname, "FlateDecode") == 0 || strcmp(fname, "Fl") == 0)) {
-            if (!inflate_zlib(raw.ptr, raw.len, &dec)) { niro_buf_free(&dec); return false; }
+            if (!inflate_zlib_ctx(raw.ptr, raw.len, &dec, NULL)) { niro_buf_free(&dec); return false; }
             int pred = 1, cols = 1, colors = 1, bpc = 8;
             parse_decode_parms(dict, &pred, &cols, &colors, &bpc);
             if (!apply_predictor(&dec, pred, cols, colors, bpc)) { niro_buf_free(&dec); return false; }
@@ -1134,11 +1196,12 @@ bool niro_core_read_stream(
     return false;
 }
 
-bool niro_core_decompress_stream(
+bool niro_core_decompress_stream_z(
     const NiroCoreDoc *doc,
     NiroSpan dict,
     NiroSpan raw_stream,
-    NiroBuf *out_buf)
+    NiroBuf *out_buf,
+    NiroInflateCtx *ic)
 {
     if (!out_buf) return false;
     NiroSpan flt = {0};
@@ -1149,6 +1212,7 @@ bool niro_core_decompress_stream(
 
     /* Resolve indirect filter if any */
     NiroBuf ftmp = {0};
+    niro_buf_init_heap(&ftmp, out_buf->heap);
     NiroSpan rflt = flt;
     if (doc) niro_core_resolve_val(doc, flt, &ftmp, &rflt);
     rflt = niro_pdf_skip_ws(rflt);
@@ -1173,14 +1237,16 @@ bool niro_core_decompress_stream(
     }
 
     NiroBuf cur = {0};
+    niro_buf_init_heap(&cur, out_buf->heap);
     const uint8_t *src = raw_stream.ptr;
     size_t slen = raw_stream.len;
     bool ok = true;
 
     for (int i = 0; i < fcount; i++) {
         NiroBuf step = {0};
+        niro_buf_init_heap(&step, out_buf->heap);
         if (strcmp(filters[i], "FlateDecode") == 0 || strcmp(filters[i], "Fl") == 0) {
-            ok = inflate_zlib(src, slen, &step);
+            ok = inflate_zlib_ctx(src, slen, &step, ic);
             if (ok) {
                 int pred = 1, cols = 1, colors = 1, bpc = 8;
                 parse_decode_parms(dict, &pred, &cols, &colors, &bpc);
@@ -1204,6 +1270,15 @@ bool niro_core_decompress_stream(
     ok = niro_buf_append(out_buf, cur.data, cur.len);
     niro_buf_free(&cur);
     return ok;
+}
+
+bool niro_core_decompress_stream(
+    const NiroCoreDoc *doc,
+    NiroSpan dict,
+    NiroSpan raw_stream,
+    NiroBuf *out_buf)
+{
+    return niro_core_decompress_stream_z(doc, dict, raw_stream, out_buf, NULL);
 }
 
 /* --- Flattened Page Tree & O(1) hash map --- */
@@ -1386,8 +1461,47 @@ NiroCoreDoc *niro_core_open(const wchar_t *path_w, bool *out_encrypted) {
         niro_core_close(doc);
         return NULL;
     }
+    /* Shrink xref from power-of-2 down to exact max used object + 1 */
+    uint32_t max_used = 0;
+    for (uint32_t i = doc->xref_count; i > 0; i--) {
+        if ((doc->xref[i - 1] & XREF_TYPE_MASK) != XREF_FREE) {
+            max_used = i;
+            break;
+        }
+    }
+    if (max_used > 0 && max_used < doc->xref_count) {
+        uint64_t *sx = (uint64_t *)realloc(doc->xref, (size_t)max_used * sizeof(uint64_t));
+        if (sx) {
+            doc->xref = sx;
+            doc->xref_count = max_used;
+        }
+    }
+    if (doc->page_count < doc->page_cap) {
+        NiroPageInfo *sp = (NiroPageInfo *)realloc(doc->pages, (size_t)doc->page_count * sizeof(NiroPageInfo));
+        if (sp) {
+            doc->pages = sp;
+            doc->page_cap = doc->page_count;
+        }
+    }
     build_page_hash(doc);
+    niro_core_trim_caches(doc);
     return doc;
+}
+
+void niro_core_trim_caches(NiroCoreDoc *doc) {
+    if (!doc) return;
+    EnterCriticalSection(&doc->objstm_cs);
+    for (int i = 0; i < OBJSTM_CACHE_SLOTS; i++) {
+        niro_buf_free(&doc->objstm_cache[i].data);
+        free(doc->objstm_cache[i].obj_ids);
+        doc->objstm_cache[i].obj_ids = NULL;
+        free(doc->objstm_cache[i].obj_offs);
+        doc->objstm_cache[i].obj_offs = NULL;
+        doc->objstm_cache[i].obj_num = 0;
+        doc->objstm_cache[i].count = 0;
+        doc->objstm_cache[i].first = 0;
+    }
+    LeaveCriticalSection(&doc->objstm_cs);
 }
 
 void niro_core_close(NiroCoreDoc *doc) {
@@ -1441,18 +1555,21 @@ bool niro_core_get_page_size(const NiroCoreDoc *doc, int32_t page_index, float *
     return true;
 }
 
-bool niro_core_get_page_contents(
+bool niro_core_get_page_contents_z(
     const NiroCoreDoc *doc,
     int32_t page_index,
     NiroBuf *out_buf,
     NiroBuf *tmp_buf,
-    bool *out_unsupported_filter)
+    bool *out_unsupported_filter,
+    NiroInflateCtx *ic)
 {
     if (out_unsupported_filter) *out_unsupported_filter = false;
     if (!doc || !out_buf || page_index < 0 || page_index >= doc->page_count) return false;
     niro_buf_reset(out_buf);
 
     NiroBuf pbuf = {0}, dbuf = {0};
+    niro_buf_init_heap(&pbuf, out_buf->heap);
+    niro_buf_init_heap(&dbuf, out_buf->heap);
     NiroSpan pbody = {0}, cv = {0};
     if (!niro_core_get_obj(doc, doc->pages[page_index].obj_num, &pbuf, &pbody)) {
         niro_buf_free(&pbuf);
@@ -1486,10 +1603,12 @@ bool niro_core_get_page_contents(
     niro_buf_free(&dbuf);
 
     NiroBuf local_tmp = {0};
+    niro_buf_init_heap(&local_tmp, out_buf->heap);
     NiroBuf *tbuf = tmp_buf ? tmp_buf : &local_tmp;
     bool ok = true;
     for (int i = 0; i < scount; i++) {
         NiroBuf ob = {0};
+        niro_buf_init_heap(&ob, out_buf->heap);
         NiroSpan body = {0}, dict = {0}, raw = {0};
         if (!niro_core_get_obj(doc, stream_objs[i], &ob, &body) ||
             !niro_core_read_stream(doc, body, &dict, &raw, NULL)) {
@@ -1497,7 +1616,7 @@ bool niro_core_get_page_contents(
             ok = false;
             break;
         }
-        if (!niro_core_decompress_stream(doc, dict, raw, tbuf)) {
+        if (!niro_core_decompress_stream_z(doc, dict, raw, tbuf, ic)) {
             niro_buf_free(&ob);
             if (out_unsupported_filter) *out_unsupported_filter = true;
             ok = false;
@@ -1510,6 +1629,16 @@ bool niro_core_get_page_contents(
     }
     niro_buf_free(&local_tmp);
     return ok;
+}
+
+bool niro_core_get_page_contents(
+    const NiroCoreDoc *doc,
+    int32_t page_index,
+    NiroBuf *out_buf,
+    NiroBuf *tmp_buf,
+    bool *out_unsupported_filter)
+{
+    return niro_core_get_page_contents_z(doc, page_index, out_buf, tmp_buf, out_unsupported_filter, NULL);
 }
 
 bool niro_core_get_page_resources(const NiroCoreDoc *doc, int32_t page_index, NiroBuf *out_buf, NiroSpan *out_dict) {

@@ -6,6 +6,8 @@
 
 /* Reusable per-thread text extraction scratch state (0 malloc per glyph!) */
 typedef struct NiroSearchScratch {
+    HANDLE heap;
+    NiroInflateCtx *ic;
     NiroBuf content_buf;
     NiroBuf tmp_buf;
     NiroBuf res_buf;
@@ -14,6 +16,7 @@ typedef struct NiroSearchScratch {
 } NiroSearchScratch;
 
 void niro_search_scratch_init(NiroSearchScratch *sc);
+void niro_search_scratch_init_heap(NiroSearchScratch *sc, HANDLE heap);
 void niro_search_scratch_free(NiroSearchScratch *sc);
 
 typedef struct NiroExtractedChar {
@@ -27,12 +30,23 @@ typedef struct NiroCharVec {
     NiroExtractedChar *items;
     size_t len;
     size_t cap;
+    HANDLE heap;
 } NiroCharVec;
 
+static inline void niro_char_vec_init_heap(NiroCharVec *v, HANDLE heap) {
+    if (!v) return;
+    v->items = NULL;
+    v->len = 0;
+    v->cap = 0;
+    v->heap = heap;
+}
 static inline void niro_char_vec_reset(NiroCharVec *v) { if (v) v->len = 0; }
 static inline void niro_char_vec_free(NiroCharVec *v) {
     if (!v) return;
-    free(v->items);
+    if (v->items) {
+        if (v->heap) HeapFree(v->heap, 0, v->items);
+        else free(v->items);
+    }
     v->items = NULL;
     v->len = 0;
     v->cap = 0;

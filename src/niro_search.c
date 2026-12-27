@@ -139,8 +139,14 @@ static uint32_t lookup_xobj_obj(const PageResMap *map, const char *name) {
 
 static bool char_vec_push(NiroCharVec *v, NiroExtractedChar ch) {
     if (v->len >= v->cap) {
-        size_t ncap = v->cap ? v->cap * 2 : 2048;
-        NiroExtractedChar *ni = (NiroExtractedChar *)realloc(v->items, ncap * sizeof(NiroExtractedChar));
+        size_t ncap = v->cap ? v->cap * 2 : 1024;
+        NiroExtractedChar *ni;
+        if (v->heap) {
+            ni = (NiroExtractedChar *)(v->items ? HeapReAlloc(v->heap, 0, v->items, ncap * sizeof(NiroExtractedChar))
+                                                : HeapAlloc(v->heap, 0, ncap * sizeof(NiroExtractedChar)));
+        } else {
+            ni = (NiroExtractedChar *)realloc(v->items, ncap * sizeof(NiroExtractedChar));
+        }
         if (!ni) return false;
         v->items = ni;
         v->cap = ncap;
@@ -348,7 +354,7 @@ static void parse_content_stream(ExtractCtx *ctx, const uint8_t *data, size_t le
             char fname[32] = {0};
             if (args[argc-2].kind == 1 && niro_pdf_parse_name(args[argc-2].span, fname, sizeof(fname), NULL)) {
                 uint32_t fobj = lookup_font_obj(res, fname);
-                ctx->gs_stack[ctx->gs_top].font = fobj ? niro_font_cache_get(&ctx->scratch->fonts, ctx->doc, fobj) : NULL;
+                ctx->gs_stack[ctx->gs_top].font = fobj ? niro_font_cache_get_ex(&ctx->scratch->fonts, ctx->doc, fobj, false, ctx->scratch->ic) : NULL;
             }
             ctx->gs_stack[ctx->gs_top].font_size = args[argc-1].num;
         } else if (olen == 2 && os[0] == 'T' && os[1] == 'm' && argc >= 6) {
@@ -428,6 +434,9 @@ static void parse_content_stream(ExtractCtx *ctx, const uint8_t *data, size_t le
                 uint32_t xobj = lookup_xobj_obj(res, xname);
                 if (xobj > 0) {
                     NiroBuf xb = {0}, xd = {0}, xrb = {0};
+                    niro_buf_init_heap(&xb, ctx->scratch->heap);
+                    niro_buf_init_heap(&xd, ctx->scratch->heap);
+                    niro_buf_init_heap(&xrb, ctx->scratch->heap);
                     NiroSpan body = {0}, dict = {0}, raw = {0}, sub = {0};
                     char sname[32] = {0};
                     if (niro_core_get_obj(ctx->doc, xobj, &xb, &body) &&
@@ -435,7 +444,7 @@ static void parse_content_stream(ExtractCtx *ctx, const uint8_t *data, size_t le
                         niro_pdf_dict_get(dict, "Subtype", &sub) &&
                         niro_pdf_parse_name(sub, sname, sizeof(sname), NULL) &&
                         strcmp(sname, "Form") == 0 &&
-                        niro_core_decompress_stream(ctx->doc, dict, raw, &xd)) {
+                        niro_core_decompress_stream_z(ctx->doc, dict, raw, &xd, ctx->scratch->ic)) {
                         if (ctx->gs_top < 31) {
                             ctx->gs_stack[ctx->gs_top + 1] = ctx->gs_stack[ctx->gs_top];
                             ctx->gs_top++;
@@ -467,14 +476,25 @@ static void parse_content_stream(ExtractCtx *ctx, const uint8_t *data, size_t le
     }
 }
 
-void niro_search_scratch_init(NiroSearchScratch *sc) {
+void niro_search_scratch_init_heap(NiroSearchScratch *sc, HANDLE heap) {
     if (!sc) return;
     memset(sc, 0, sizeof(*sc));
-    niro_font_cache_init(&sc->fonts);
+    sc->heap = heap;
+    sc->ic = niro_inflate_ctx_create(heap);
+    niro_buf_init_heap(&sc->content_buf, heap);
+    niro_buf_init_heap(&sc->tmp_buf, heap);
+    niro_buf_init_heap(&sc->res_buf, heap);
+    niro_buf_init_heap(&sc->str_buf, heap);
+    niro_font_cache_init_heap(&sc->fonts, heap);
+}
+
+void niro_search_scratch_init(NiroSearchScratch *sc) {
+    niro_search_scratch_init_heap(sc, NULL);
 }
 
 void niro_search_scratch_free(NiroSearchScratch *sc) {
     if (!sc) return;
+    niro_inflate_ctx_destroy(sc->ic);
     niro_buf_free(&sc->content_buf);
     niro_buf_free(&sc->tmp_buf);
     niro_buf_free(&sc->res_buf);
@@ -498,7 +518,7 @@ bool niro_search_extract_page(
     if (!niro_core_get_page_info(doc, page_index, &pi)) return false;
 
     bool unsupported = false;
-    if (!niro_core_get_page_contents(doc, page_index, &scratch->content_buf, &scratch->tmp_buf, &unsupported))
+    if (!niro_core_get_page_contents_z(doc, page_index, &scratch->content_buf, &scratch->tmp_buf, &unsupported, scratch->ic))
         return false;
     if (scratch->content_buf.len == 0) return true;
 

@@ -3,23 +3,40 @@
 
 #include "common.h"
 
-/* Compact reusable byte buffer (caller owns and reuses across pages) */
+/* Compact reusable byte buffer (caller owns and reuses across pages).
+ * If `heap` is non-NULL, all allocations route through that private Win32 Heap. */
 typedef struct NiroBuf {
     uint8_t *data;
     size_t len;
     size_t cap;
+    HANDLE heap;
 } NiroBuf;
 
+static inline void niro_buf_init_heap(NiroBuf *b, HANDLE heap) {
+    if (!b) return;
+    b->data = NULL;
+    b->len = 0;
+    b->cap = 0;
+    b->heap = heap;
+}
 static inline void niro_buf_reset(NiroBuf *b) { if (b) b->len = 0; }
 static inline void niro_buf_free(NiroBuf *b) {
     if (!b) return;
-    free(b->data);
+    if (b->data) {
+        if (b->heap) HeapFree(b->heap, 0, b->data);
+        else free(b->data);
+    }
     b->data = NULL;
     b->len = 0;
     b->cap = 0;
 }
 bool niro_buf_reserve(NiroBuf *b, size_t need);
 bool niro_buf_append(NiroBuf *b, const void *src, size_t n);
+
+/* Reusable zlib inflate context (avoids repeated ~72 KB inflateInit/inflateEnd LFH churn) */
+typedef struct NiroInflateCtx NiroInflateCtx;
+NiroInflateCtx *niro_inflate_ctx_create(HANDLE heap); /* heap may be NULL */
+void niro_inflate_ctx_destroy(NiroInflateCtx *ic);
 
 /* Zero-copy slice into mmap'd PDF or scratch buffer */
 typedef struct NiroSpan {
@@ -52,6 +69,7 @@ typedef struct NiroCoreDoc NiroCoreDoc;
  * Sets *out_encrypted = true if /Encrypt exists in trailer (caller should route to fallback). */
 NiroCoreDoc *niro_core_open(const wchar_t *path_w, bool *out_encrypted);
 void niro_core_close(NiroCoreDoc *doc);
+void niro_core_trim_caches(NiroCoreDoc *doc);
 
 bool niro_core_is_encrypted(const NiroCoreDoc *doc);
 const wchar_t *niro_core_path(const NiroCoreDoc *doc);
@@ -90,6 +108,13 @@ bool niro_core_decompress_stream(
     NiroSpan raw_stream,
     NiroBuf *out_buf);
 
+bool niro_core_decompress_stream_z(
+    const NiroCoreDoc *doc,
+    NiroSpan dict,
+    NiroSpan raw_stream,
+    NiroBuf *out_buf,
+    NiroInflateCtx *ic);
+
 /* Low-level zero-copy PDF parser helpers (used by niro_search & niro_render) */
 NiroSpan niro_pdf_skip_ws(NiroSpan s);
 bool niro_pdf_parse_name(NiroSpan s, char *out, size_t cap, NiroSpan *rest);
@@ -112,6 +137,14 @@ bool niro_core_get_page_contents(
     NiroBuf *out_buf,
     NiroBuf *tmp_buf,
     bool *out_unsupported_filter);
+
+bool niro_core_get_page_contents_z(
+    const NiroCoreDoc *doc,
+    int32_t page_index,
+    NiroBuf *out_buf,
+    NiroBuf *tmp_buf,
+    bool *out_unsupported_filter,
+    NiroInflateCtx *ic);
 
 /* Gets effective inherited /Resources dictionary for a page (copies into `out_buf` if indirect/ObjStm). */
 bool niro_core_get_page_resources(const NiroCoreDoc *doc, int32_t page_index, NiroBuf *out_buf, NiroSpan *out_dict);

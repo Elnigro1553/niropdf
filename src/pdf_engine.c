@@ -518,6 +518,11 @@ void pdf_engine_empty_store(PdfEngineState *eng) {
 void pdf_engine_trim_memory(PdfEngineState *eng) {
     if (!eng) return;
     UI_LOCK(eng);
+    free_band_dib(eng);
+    if (eng->renderer) niro_render_trim(eng->renderer);
+    if (eng->core) niro_core_trim_caches(eng->core);
+    niro_search_scratch_free(&eng->search_scratch);
+    niro_search_scratch_init(&eng->search_scratch);
     if (eng->fallback_doc_open) fallback_client_trim(eng->fallback);
     HeapCompact(GetProcessHeap(), 0);
     EmptyWorkingSet(GetCurrentProcess());
@@ -831,8 +836,41 @@ void pdf_engine_paint_single_page(
     pdf_engine_single_page_layout(vp, page_index, view_w, view_h, px_per_pt, 24.0, scroll_x_px, scroll_y_px,
                                   &px0, &py0, &pw, &ph, NULL, NULL);
 
-    /* Render full viewport in 1 pass when NiroCore handles the page (no 12x re-parse!) */
-    int band_h = eng->core ? view_h : NIRO_BAND_HEIGHT;
+    /* For NiroCore single-page: fill viewport margins directly on hdc_dest and allocate
+     * band_dib ONLY for the visible page rectangle (no full-screen duplicate bitmap!). */
+    if (eng->core) {
+        int bx0 = (px0 - 1) < 0 ? 0 : (px0 - 1);
+        int by0 = (py0 - 1) < 0 ? 0 : (py0 - 1);
+        int bx1 = (px0 + pw + 1) > view_w ? view_w : (px0 + pw + 1);
+        int by1 = (py0 + ph + 1) > view_h ? view_h : (py0 + ph + 1);
+        HBRUSH mbr = CreateSolidBrush(pal.viewport_bg);
+        if (bx0 >= bx1 || by0 >= by1) {
+            RECT full = { 0, dest_y_offset, view_w, dest_y_offset + view_h };
+            FillRect(hdc_dest, &full, mbr);
+            DeleteObject(mbr);
+            UI_UNLOCK(eng);
+            return;
+        }
+        if (by0 > 0)      { RECT r = { 0, dest_y_offset, view_w, dest_y_offset + by0 }; FillRect(hdc_dest, &r, mbr); }
+        if (by1 < view_h) { RECT r = { 0, dest_y_offset + by1, view_w, dest_y_offset + view_h }; FillRect(hdc_dest, &r, mbr); }
+        if (bx0 > 0)      { RECT r = { 0, dest_y_offset + by0, bx0, dest_y_offset + by1 }; FillRect(hdc_dest, &r, mbr); }
+        if (bx1 < view_w) { RECT r = { bx1, dest_y_offset + by0, view_w, dest_y_offset + by1 }; FillRect(hdc_dest, &r, mbr); }
+        DeleteObject(mbr);
+
+        int bw = bx1 - bx0;
+        int bh = by1 - by0;
+        if (!ensure_band_dib(eng, hdc_dest, bw, bh)) { UI_UNLOCK(eng); return; }
+        fill_rect_bgra(eng->band_bits, eng->band_w, eng->band_h, 0, 0, bw, bh, bg_bgra);
+        paint_page_slice(eng, page_index, bounds, vp->rotation_steps, px_per_pt,
+                         px0 - bx0, py0 - by0, px0 + pw - bx0, py0 + ph - by0,
+                         bw, bh, theme, false,
+                         matches, match_count, active_match_index, selection);
+        BitBlt(hdc_dest, bx0, dest_y_offset + by0, bw, bh, eng->band_dc, 0, 0, SRCCOPY);
+        UI_UNLOCK(eng);
+        return;
+    }
+
+    int band_h = NIRO_BAND_HEIGHT;
     if (!ensure_band_dib(eng, hdc_dest, view_w, band_h)) { UI_UNLOCK(eng); return; }
 
     for (int by = 0; by < view_h; by += band_h) {

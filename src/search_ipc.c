@@ -189,6 +189,7 @@ typedef struct MtSearchCtx {
     const NiroIndexView *idx_view;
     bool use_index;
     NiroTrigramIndex *idx_builder; /* non-NULL only if !match_case && building index */
+    HANDLE heap;
 
     CRITICAL_SECTION hits_cs;
     MtHit *hits;
@@ -200,7 +201,13 @@ static void mt_push_hit(MtSearchCtx *mc, int32_t step, SearchMatch m, const Sear
     EnterCriticalSection(&mc->hits_cs);
     if (mc->hit_count >= mc->hit_cap) {
         int32_t ncap = mc->hit_cap ? mc->hit_cap * 2 : 256;
-        MtHit *nh = (MtHit *)realloc(mc->hits, (size_t)ncap * sizeof(MtHit));
+        MtHit *nh;
+        if (mc->heap) {
+            nh = (MtHit *)(mc->hits ? HeapReAlloc(mc->heap, 0, mc->hits, (SIZE_T)ncap * sizeof(MtHit))
+                                    : HeapAlloc(mc->heap, 0, (SIZE_T)ncap * sizeof(MtHit)));
+        } else {
+            nh = (MtHit *)realloc(mc->hits, (size_t)ncap * sizeof(MtHit));
+        }
         if (nh) { mc->hits = nh; mc->hit_cap = ncap; }
     }
     if (mc->hit_count < mc->hit_cap && mc->hits) {
@@ -218,8 +225,9 @@ static void mt_push_hit(MtSearchCtx *mc, int32_t step, SearchMatch m, const Sear
 static DWORD WINAPI mt_worker_proc(LPVOID param) {
     MtSearchCtx *mc = (MtSearchCtx *)param;
     NiroSearchScratch scratch;
-    niro_search_scratch_init(&scratch);
-    NiroCharVec vec = {0};
+    niro_search_scratch_init_heap(&scratch, mc->heap);
+    NiroCharVec vec;
+    niro_char_vec_init_heap(&vec, mc->heap);
     uint32_t *norm_buf = NULL;
     size_t norm_cap = 0;
 
@@ -232,20 +240,28 @@ static DWORD WINAPI mt_worker_proc(LPVOID param) {
 
         /* Skip guaranteed non-matching pages using 32-byte/page trigram bloom index! */
         if (mc->use_index && mc->qlen >= 3 && !niro_index_page_may_match(mc->idx_view, pidx, mc->qnorm, mc->qlen)) {
-            InterlockedIncrement(&mc->sc->pages_done);
+            LONG done = InterlockedIncrement(&mc->sc->pages_done);
             InterlockedIncrement(&mc->sc->pages_skipped);
+            if ((done & 511) == 0) EmptyWorkingSet(GetCurrentProcess());
             continue;
         }
 
         if (!niro_search_extract_page(mc->core, pidx, mc->match_case, true, &scratch, &vec)) {
-            InterlockedIncrement(&mc->sc->pages_done);
+            LONG done = InterlockedIncrement(&mc->sc->pages_done);
+            if ((done & 511) == 0) EmptyWorkingSet(GetCurrentProcess());
             continue;
         }
 
         /* Populate trigram bloom index for free on first full scan (case-insensitive) */
         if (mc->idx_builder && vec.len >= 3) {
             if (vec.len > norm_cap) {
-                uint32_t *nb = (uint32_t *)realloc(norm_buf, vec.len * sizeof(uint32_t));
+                uint32_t *nb;
+                if (mc->heap) {
+                    nb = (uint32_t *)(norm_buf ? HeapReAlloc(mc->heap, 0, norm_buf, (SIZE_T)vec.len * sizeof(uint32_t))
+                                               : HeapAlloc(mc->heap, 0, (SIZE_T)vec.len * sizeof(uint32_t)));
+                } else {
+                    nb = (uint32_t *)realloc(norm_buf, vec.len * sizeof(uint32_t));
+                }
                 if (nb) { norm_buf = nb; norm_cap = vec.len; }
             }
             if (norm_buf && norm_cap >= vec.len) {
@@ -288,10 +304,14 @@ static DWORD WINAPI mt_worker_proc(LPVOID param) {
                 i += mc->qlen;
             }
         }
-        InterlockedIncrement(&mc->sc->pages_done);
+        LONG done = InterlockedIncrement(&mc->sc->pages_done);
+        if ((done & 511) == 0) EmptyWorkingSet(GetCurrentProcess());
     }
 
-    free(norm_buf);
+    if (norm_buf) {
+        if (mc->heap) HeapFree(mc->heap, 0, norm_buf);
+        else free(norm_buf);
+    }
     niro_char_vec_free(&vec);
     niro_search_scratch_free(&scratch);
     return 0;
@@ -354,13 +374,18 @@ static DWORD WINAPI search_thread_proc(LPVOID param) {
                          niro_index_builder_init(&idx_builder, page_count, niro_core_file_size(core));
         if (build_idx) mc.idx_builder = &idx_builder;
 
+        /* All search scratch allocations live in a private destroyable Win32 heap
+         * so 100% of temporary pages return to Windows immediately after search! */
+        HANDLE search_heap = HeapCreate(0, 0, 0);
+        mc.heap = search_heap;
+
         SYSTEM_INFO si; GetSystemInfo(&si);
         int nthreads = (int)si.dwNumberOfProcessors;
-        if (nthreads > 4) nthreads = 4;
+        if (nthreads > 2) nthreads = 2; /* 2 threads: minimal peak RAM & LFH churn */
         if (nthreads < 1) nthreads = 1;
         if (page_count < 32) nthreads = 1;
 
-        HANDLE ths[4] = {0};
+        HANDLE ths[2] = {0};
         for (int t = 1; t < nthreads; t++) {
             ths[t] = CreateThread(NULL, 128 * 1024, mt_worker_proc, &mc, 0, NULL);
             if (ths[t]) SetThreadPriority(ths[t], THREAD_PRIORITY_BELOW_NORMAL);
@@ -394,9 +419,17 @@ static DWORD WINAPI search_thread_proc(LPVOID param) {
             LeaveCriticalSection(&sc->cs);
         }
 
-        free(mc.hits);
+        if (search_heap) {
+            HeapDestroy(search_heap);
+            mc.hits = NULL;
+        } else {
+            free(mc.hits);
+        }
         DeleteCriticalSection(&mc.hits_cs);
         free(qnorm);
+        niro_core_trim_caches((NiroCoreDoc *)core);
+        HeapCompact(GetProcessHeap(), 0);
+        EmptyWorkingSet(GetCurrentProcess());
         EnterCriticalSection(&sc->cs);
         sc->total_ms = niro_now_ms() - sc->start_ms;
         LeaveCriticalSection(&sc->cs);

@@ -3,10 +3,12 @@
 #include <ft2build.h>
 #include FT_FREETYPE_H
 #include FT_GLYPH_H
+#include FT_MODULE_H
+#include <freetype/ftsystem.h>
 #include "jpeglib.h"
 #include <setjmp.h>
 
-#define NR_FACE_CACHE_SLOTS 16
+#define NR_FACE_CACHE_SLOTS 6
 #define NR_MAX_PATH_PTS     4096
 #define NR_MAX_SUBPATHS     512
 #define NR_MAX_GS_STACK     32
@@ -43,49 +45,107 @@ typedef struct NrFaceSlot {
 } NrFaceSlot;
 
 struct NiroRenderState {
+    HANDLE ft_heap;
+    struct FT_MemoryRec_ ft_mem;
     FT_Library ft_lib;
+    NiroInflateCtx *ic;
     NrFaceSlot faces[NR_FACE_CACHE_SLOTS];
     uint32_t face_tick;
     NiroFontCache font_cache;
 
-    /* Reusable scratch buffers */
+    /* Reusable scratch buffers (all on ft_heap, freed completely on trim!) */
     NiroBuf content_buf;
     NiroBuf tmp_buf;
     NiroBuf res_buf;
     NiroBuf str_buf;
 };
 
+static void *nr_ft_alloc(FT_Memory memory, long size) {
+    HANDLE h = (HANDLE)memory->user;
+    if (size <= 0) return NULL;
+    return HeapAlloc(h, 0, (SIZE_T)size);
+}
+
+static void nr_ft_free(FT_Memory memory, void *block) {
+    if (!block) return;
+    HANDLE h = (HANDLE)memory->user;
+    HeapFree(h, 0, block);
+}
+
+static void *nr_ft_realloc(FT_Memory memory, long cur_size, long new_size, void *block) {
+    (void)cur_size;
+    HANDLE h = (HANDLE)memory->user;
+    if (!block) return (new_size > 0) ? HeapAlloc(h, 0, (SIZE_T)new_size) : NULL;
+    if (new_size <= 0) { HeapFree(h, 0, block); return NULL; }
+    return HeapReAlloc(h, 0, block, (SIZE_T)new_size);
+}
+
+static bool ensure_ft_ready(NiroRenderState *rs) {
+    if (!rs) return false;
+    if (rs->ft_heap && rs->ft_lib) return true;
+    if (!rs->ft_heap) {
+        rs->ft_heap = HeapCreate(HEAP_NO_SERIALIZE, 0, 0);
+        if (!rs->ft_heap) return false;
+    }
+    rs->ft_mem.user    = rs->ft_heap;
+    rs->ft_mem.alloc   = nr_ft_alloc;
+    rs->ft_mem.free    = nr_ft_free;
+    rs->ft_mem.realloc = nr_ft_realloc;
+    if (!rs->ft_lib) {
+        if (FT_New_Library(&rs->ft_mem, &rs->ft_lib) != 0) {
+            HeapDestroy(rs->ft_heap);
+            rs->ft_heap = NULL;
+            return false;
+        }
+        FT_Add_Default_Modules(rs->ft_lib);
+    }
+    rs->ic = niro_inflate_ctx_create(rs->ft_heap);
+    niro_font_cache_init_heap(&rs->font_cache, rs->ft_heap);
+    niro_buf_init_heap(&rs->content_buf, rs->ft_heap);
+    niro_buf_init_heap(&rs->tmp_buf, rs->ft_heap);
+    niro_buf_init_heap(&rs->res_buf, rs->ft_heap);
+    niro_buf_init_heap(&rs->str_buf, rs->ft_heap);
+    for (int i = 0; i < NR_FACE_CACHE_SLOTS; i++) {
+        niro_buf_init_heap(&rs->faces[i].font_bytes, rs->ft_heap);
+    }
+    return true;
+}
+
 NiroRenderState *niro_render_create(void) {
     NiroRenderState *rs = (NiroRenderState *)calloc(1, sizeof(NiroRenderState));
-    if (!rs) return NULL;
-    if (FT_Init_FreeType(&rs->ft_lib) != 0) {
-        free(rs);
-        return NULL;
-    }
-    niro_font_cache_init(&rs->font_cache);
     return rs;
 }
 
-void niro_render_clear_cache(NiroRenderState *rs) {
+void niro_render_trim(NiroRenderState *rs) {
     if (!rs) return;
-    for (int i = 0; i < NR_FACE_CACHE_SLOTS; i++) {
-        if (rs->faces[i].face) { FT_Done_Face(rs->faces[i].face); rs->faces[i].face = NULL; }
-        niro_buf_free(&rs->faces[i].font_bytes);
-        rs->faces[i].font_obj = 0;
-        rs->faces[i].doc = NULL;
+    if (rs->ft_lib) {
+        for (int i = 0; i < NR_FACE_CACHE_SLOTS; i++) {
+            if (rs->faces[i].face) { FT_Done_Face(rs->faces[i].face); rs->faces[i].face = NULL; }
+        }
+        FT_Done_Library(rs->ft_lib);
+        rs->ft_lib = NULL;
     }
-    niro_font_cache_free(&rs->font_cache);
-    niro_font_cache_init(&rs->font_cache);
-    niro_buf_free(&rs->content_buf);
-    niro_buf_free(&rs->tmp_buf);
-    niro_buf_free(&rs->res_buf);
-    niro_buf_free(&rs->str_buf);
+    rs->ic = NULL;
+    if (rs->ft_heap) {
+        HeapDestroy(rs->ft_heap);
+        rs->ft_heap = NULL;
+    }
+    memset(rs->faces, 0, sizeof(rs->faces));
+    memset(&rs->font_cache, 0, sizeof(rs->font_cache));
+    memset(&rs->content_buf, 0, sizeof(rs->content_buf));
+    memset(&rs->tmp_buf, 0, sizeof(rs->tmp_buf));
+    memset(&rs->res_buf, 0, sizeof(rs->res_buf));
+    memset(&rs->str_buf, 0, sizeof(rs->str_buf));
+    rs->face_tick = 0;
+}
+
+void niro_render_clear_cache(NiroRenderState *rs) {
+    niro_render_trim(rs);
 }
 
 void niro_render_destroy(NiroRenderState *rs) {
     if (!rs) return;
-    niro_render_clear_cache(rs);
-    if (rs->ft_lib) FT_Done_FreeType(rs->ft_lib);
+    niro_render_trim(rs);
     free(rs);
 }
 
@@ -136,10 +196,11 @@ static NrFaceSlot *get_ft_face(NiroRenderState *rs, const NiroCoreDoc *doc, cons
 
     if (fi->font_file_obj > 0) {
         NiroBuf fobj = {0};
+        niro_buf_init_heap(&fobj, rs->ft_heap);
         NiroSpan body = {0}, dict = {0}, raw = {0};
         if (niro_core_get_obj(doc, fi->font_file_obj, &fobj, &body) &&
             niro_core_read_stream(doc, body, &dict, &raw, NULL) &&
-            niro_core_decompress_stream(doc, dict, raw, &slot->font_bytes) &&
+            niro_core_decompress_stream_z(doc, dict, raw, &slot->font_bytes, rs->ic) &&
             slot->font_bytes.len > 16) {
             if (FT_New_Memory_Face(rs->ft_lib, slot->font_bytes.data, (FT_Long)slot->font_bytes.len, 0, &slot->face) != 0) {
                 slot->face = NULL;
@@ -167,9 +228,12 @@ static FT_UInt resolve_glyph_index(NrFaceSlot *slot, const NiroFontInfo *fi, uin
     FT_Face face = slot->face;
     if (!face) return 0;
     /* 1. For embedded non-fallback Type1/CFF with /Differences, try glyph name first */
-    if (!slot->is_fallback && fi->diff_names && code < 256 && fi->diff_names[code].glyph_name[0]) {
-        FT_UInt g = FT_Get_Name_Index(face, fi->diff_names[code].glyph_name);
-        if (g != 0) return g;
+    if (!slot->is_fallback) {
+        const char *dn = niro_font_get_diff_name(fi, code);
+        if (dn && dn[0]) {
+            FT_UInt g = FT_Get_Name_Index(face, dn);
+            if (g != 0) return g;
+        }
     }
     /* 2. Try Unicode charmap via ToUnicode / Encoding */
     if (slot->has_charmap_uni && uni > 0) {
@@ -985,7 +1049,7 @@ static void exec_stream(NrCtx *ctx, const uint8_t *data, size_t len, const NrRes
             char fname[32] = {0};
             if (niro_pdf_parse_name(args[argc-2].span, fname, sizeof(fname), NULL)) {
                 uint32_t fobj = find_res(res->fonts, res->font_cnt, fname);
-                gs->font = fobj ? niro_font_cache_get(&ctx->rs->font_cache, ctx->doc, fobj) : NULL;
+                gs->font = fobj ? niro_font_cache_get_ex(&ctx->rs->font_cache, ctx->doc, fobj, !ctx->dry_run, ctx->rs->ic) : NULL;
                 if (gs->font && gs->font->is_type3) { ctx->bail = true; break; }
                 gs->ft_slot = (gs->font && !ctx->dry_run) ? get_ft_face(ctx->rs, ctx->doc, gs->font) : NULL;
             }
@@ -1135,11 +1199,12 @@ NiroRenderStatus niro_render_page_to_bgra(
     int band_y1)
 {
     if (!rs || !doc || !bits || buf_w <= 0 || buf_h <= 0) return NIRO_RENDER_NEEDS_FALLBACK;
+    if (!ensure_ft_ready(rs)) return NIRO_RENDER_NEEDS_FALLBACK;
     NiroPageInfo pi;
     if (!niro_core_get_page_info(doc, page_index, &pi)) return NIRO_RENDER_NEEDS_FALLBACK;
 
     bool unsupported = false;
-    if (!niro_core_get_page_contents(doc, page_index, &rs->content_buf, &rs->tmp_buf, &unsupported) || unsupported) {
+    if (!niro_core_get_page_contents_z(doc, page_index, &rs->content_buf, &rs->tmp_buf, &unsupported, rs->ic) || unsupported) {
         return NIRO_RENDER_NEEDS_FALLBACK;
     }
 
@@ -1199,11 +1264,12 @@ NiroRenderStatus niro_render_compute_ink_bbox(
     NiroRectF *out_ink)
 {
     if (!rs || !doc || !out_ink) return NIRO_RENDER_NEEDS_FALLBACK;
+    if (!ensure_ft_ready(rs)) return NIRO_RENDER_NEEDS_FALLBACK;
     NiroPageInfo pi;
     if (!niro_core_get_page_info(doc, page_index, &pi)) return NIRO_RENDER_NEEDS_FALLBACK;
 
     bool unsupported = false;
-    if (!niro_core_get_page_contents(doc, page_index, &rs->content_buf, &rs->tmp_buf, &unsupported) || unsupported) {
+    if (!niro_core_get_page_contents_z(doc, page_index, &rs->content_buf, &rs->tmp_buf, &unsupported, rs->ic) || unsupported) {
         return NIRO_RENDER_NEEDS_FALLBACK;
     }
     NiroSpan res_dict = {0};

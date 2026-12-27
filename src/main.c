@@ -1901,7 +1901,9 @@ static LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM l
                 DeleteObject(sbr);
             }
 
-            bool use_bb = ensure_viewport_backbuffer(app, hdc, vw, vh);
+            bool use_nc_direct = has_doc(app) && pdf_engine_get_nirocore(app->engine) != NULL;
+            if (use_nc_direct) free_viewport_backbuffer(app);
+            bool use_bb = !use_nc_direct && ensure_viewport_backbuffer(app, hdc, vw, vh);
             HDC target_dc = use_bb ? app->vp_dc : hdc;
             int target_y  = use_bb ? 0 : vr.top;
             RECT home_rc  = use_bb ? (RECT){ 0, 0, vw, vh } : vr;
@@ -1943,7 +1945,9 @@ static LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM l
             if (use_bb) {
                 /* Single atomic BitBlt eliminates visible top-to-bottom tearing */
                 BitBlt(hdc, vr.left, vr.top, vw, vh, app->vp_dc, 0, 0, SRCCOPY);
-                SetTimer(hwnd, IDT_FREE_BACKBUF, 1200, NULL);
+            }
+            if (use_bb || use_nc_direct) {
+                SetTimer(hwnd, IDT_FREE_BACKBUF, 500, NULL);
             }
 
             paint_statusbar(app, hdc);
@@ -2436,7 +2440,7 @@ static LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM l
             } else if (wParam == IDT_FREE_BACKBUF) {
                 KillTimer(hwnd, IDT_FREE_BACKBUF);
                 free_viewport_backbuffer(app);
-                EmptyWorkingSet(GetCurrentProcess());
+                pdf_engine_trim_memory(app->engine);
             }
             return 0;
 
@@ -2558,6 +2562,7 @@ static LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM l
                 app->jumped_to_first_match = true;
                 jump_to_match(app, 0);
             }
+            pdf_engine_trim_memory(app->engine);
             invalidate_statusbar(app);
             invalidate_viewport(app);
             return 0;
@@ -2574,6 +2579,7 @@ static LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM l
                 app->jumped_to_first_match = false;
                 search_overlay_set_status(app->search_ov, L"");
                 sidebar_refresh_results(app->sidebar, -1);
+                pdf_engine_trim_memory(app->engine);
                 invalidate_viewport(app);
                 invalidate_statusbar(app);
             } else {
