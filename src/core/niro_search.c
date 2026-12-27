@@ -68,7 +68,11 @@ typedef struct ExtractCtx {
     PdfMat tlm;
     double prev_x;
     double prev_y;
+    double prev_end_px;
+    double prev_end_py;
+    double prev_eff_h;
     bool has_prev;
+    bool pending_dehyphen;
     double prev_h;
 } ExtractCtx;
 
@@ -190,27 +194,67 @@ static void emit_glyph(ExtractCtx *ctx, uint32_t code, bool is_space_code) {
     if (cx0 > cx1) { double t = cx0; cx0 = cx1; cx1 = t; }
     if (cy0 > cy1) { double t = cy0; cy0 = cy1; cy1 = t; }
 
-    /* Detect line breaks or large horizontal gaps */
-    double cur_h = fabs(cy1 - cy0);
-    if (cur_h < 2.0) cur_h = fabs(fsz);
-    if (ctx->has_prev) {
-        double dy = fabs(cy1 - ctx->prev_y);
-        double dx = cx0 - ctx->prev_x;
-        if (dy > (ctx->prev_h > 2.0 ? ctx->prev_h : cur_h) * 0.55) {
+    /* Rotation-invariant line-break & word-gap detection along glyph baseline frame */
+    double ulen = hypot(trm.a, trm.b);
+    double vlen = hypot(trm.c, trm.d);
+    double eff_h = fabs(fsz) * (vlen > 1e-6 ? vlen : (ulen > 1e-6 ? ulen : 1.0));
+    if (eff_h < 2.0) eff_h = fabs(fsz);
+    double cur_h = eff_h;
+    double ex_pdf = px0, ey_pdf = py0;
+    mat_pt(trm, char_w_em, 0.0, &ex_pdf, &ey_pdf);
+
+    if (ctx->has_prev && ulen > 1e-6) {
+        double bx = trm.a / ulen;
+        double by = trm.b / ulen;
+        double nx = -by;
+        double ny = bx;
+        double vx = px0 - ctx->prev_end_px;
+        double vy = py0 - ctx->prev_end_py;
+        double gap_along = vx * bx + vy * by;
+        double gap_perp = fabs(vx * nx + vy * ny);
+        double ref_h = ctx->prev_eff_h > 2.0 ? ctx->prev_eff_h : eff_h;
+        if (gap_perp > ref_h * 0.55) {
             if (!ctx->collapse_ws && ctx->out->len > 0) {
                 ctx->out->items[ctx->out->len - 1].newline_after = 1;
             }
-            emit_space_if_needed(ctx, (float)cx0, (float)cy0, (float)cx0, (float)cy1);
-        } else if (dx > cur_h * 0.28) {
+            /* Check for line-break hyphenation (e.g. "Je-\nsus") when searching */
+            if (ctx->collapse_ws && ctx->out->len >= 2) {
+                uint32_t last_cp = ctx->out->items[ctx->out->len - 1].orig_cp;
+                uint32_t prev_cp = ctx->out->items[ctx->out->len - 2].orig_cp;
+                bool last_hyph = (last_cp == '-' || last_cp == 0x2010);
+                bool prev_alpha = (prev_cp >= 'A' && prev_cp <= 'Z') || (prev_cp >= 'a' && prev_cp <= 'z') || (prev_cp >= 0xC0 && prev_cp <= 0x24F);
+                if (last_hyph && prev_alpha) {
+                    ctx->pending_dehyphen = true;
+                } else {
+                    emit_space_if_needed(ctx, (float)cx0, (float)cy0, (float)cx0, (float)cy1);
+                }
+            } else {
+                emit_space_if_needed(ctx, (float)cx0, (float)cy0, (float)cx0, (float)cy1);
+            }
+        } else if (gap_along > eff_h * 0.28 || gap_along < -eff_h * 0.80) {
             emit_space_if_needed(ctx, (float)ctx->prev_x, (float)cy0, (float)cx0, (float)cy1);
         }
     }
     ctx->prev_x = cx1;
     ctx->prev_y = cy1;
+    ctx->prev_end_px = ex_pdf;
+    ctx->prev_end_py = ey_pdf;
+    ctx->prev_eff_h = eff_h;
     ctx->prev_h = cur_h;
     ctx->has_prev = true;
 
     if (cp == 0x00AD) return; /* soft hyphen */
+
+    if (ctx->pending_dehyphen) {
+        ctx->pending_dehyphen = false;
+        bool cur_alpha = (cp >= 'A' && cp <= 'Z') || (cp >= 'a' && cp <= 'z') || (cp >= 0xC0 && cp <= 0x24F);
+        if (cur_alpha && ctx->out->len > 0) {
+            ctx->out->len--; /* drop line-break hyphen and join word */
+            ctx->last_space = false;
+        } else {
+            emit_space_if_needed(ctx, (float)cx0, (float)cy0, (float)cx0, (float)cy1);
+        }
+    }
 
     /* Expand common ligatures for accurate search */
     uint32_t lig[3];

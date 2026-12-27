@@ -1,7 +1,7 @@
 #include "niro_index.h"
 
 #define NIRO_IDX_MAGIC   0x5844494E524F4E49ULL /* "NIROINDX" */
-#define NIRO_IDX_VERSION 2u
+#define NIRO_IDX_VERSION 3u
 
 typedef struct NiroIdxHeader {
     uint64_t magic;

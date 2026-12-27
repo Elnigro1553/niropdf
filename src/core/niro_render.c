@@ -313,19 +313,50 @@ typedef struct NrResMap {
     NrResEntry fonts[64]; int font_cnt;
     NrResEntry xobjs[64]; int xobj_cnt;
     NrResEntry gs[32];    int gs_cnt;
+    NrResEntry shadings[32]; int shading_cnt;
     bool has_complex_res;
 } NrResMap;
 
-static bool check_extgstate_safe(const NiroCoreDoc *doc, uint32_t obj_num) {
+typedef struct NrGState {
+    NrMat ctm;
+    NrColor fill;
+    NrColor stroke;
+    uint8_t fill_alpha;
+    uint8_t stroke_alpha;
+    double line_width;
+    double font_size;
+    double char_space;
+    double word_space;
+    double horiz_scale;
+    double leading;
+    double rise;
+    int render_mode;
+    const NiroFontInfo *font;
+    NrFaceSlot *ft_slot;
+    int clip_x0, clip_y0, clip_x1, clip_y1;
+} NrGState;
+
+static bool apply_extgstate(const NiroCoreDoc *doc, uint32_t obj_num, HANDLE heap, NrGState *gs) {
     NiroBuf buf = {0}, tmp = {0};
+    niro_buf_init_heap(&buf, heap);
+    niro_buf_init_heap(&tmp, heap);
     NiroSpan d = {0}, v = {0}, rv = {0};
     bool safe = true;
-    if (!niro_core_get_obj(doc, obj_num, &buf, &d)) { niro_buf_free(&buf); return true; }
+    if (!niro_core_get_obj(doc, obj_num, &buf, &d)) {
+        niro_buf_free(&tmp); niro_buf_free(&buf);
+        return true;
+    }
     double alpha = 1.0;
     if (niro_pdf_dict_get(d, "ca", &v) && niro_core_resolve_val(doc, v, &tmp, &rv) &&
-        niro_pdf_parse_number(rv, &alpha, NULL) && alpha < 0.99) safe = false;
+        niro_pdf_parse_number(rv, &alpha, NULL)) {
+        if (alpha < 0.0) alpha = 0.0; else if (alpha > 1.0) alpha = 1.0;
+        gs->fill_alpha = (uint8_t)lround(alpha * 255.0);
+    }
     if (niro_pdf_dict_get(d, "CA", &v) && niro_core_resolve_val(doc, v, &tmp, &rv) &&
-        niro_pdf_parse_number(rv, &alpha, NULL) && alpha < 0.99) safe = false;
+        niro_pdf_parse_number(rv, &alpha, NULL)) {
+        if (alpha < 0.0) alpha = 0.0; else if (alpha > 1.0) alpha = 1.0;
+        gs->stroke_alpha = (uint8_t)lround(alpha * 255.0);
+    }
     char nm[32] = {0};
     if (niro_pdf_dict_get(d, "BM", &v) && niro_pdf_parse_name(v, nm, sizeof(nm), NULL)) {
         if (strcmp(nm, "Normal") != 0 && strcmp(nm, "Compatible") != 0) safe = false;
@@ -380,6 +411,7 @@ static void parse_nr_res(const NiroCoreDoc *doc, NiroSpan res_dict, NrResMap *ma
     parse_nr_subdict(doc, res_dict, "Font", map->fonts, &map->font_cnt, 64);
     parse_nr_subdict(doc, res_dict, "XObject", map->xobjs, &map->xobj_cnt, 64);
     parse_nr_subdict(doc, res_dict, "ExtGState", map->gs, &map->gs_cnt, 32);
+    parse_nr_subdict(doc, res_dict, "Shading", map->shadings, &map->shading_cnt, 32);
 }
 
 static uint32_t find_res(const NrResEntry *arr, int cnt, const char *name) {
@@ -389,23 +421,6 @@ static uint32_t find_res(const NrResEntry *arr, int cnt, const char *name) {
 
 typedef struct NrPt { float x, y; } NrPt;
 typedef struct NrSubpath { int start, count; bool closed; } NrSubpath;
-
-typedef struct NrGState {
-    NrMat ctm;
-    NrColor fill;
-    NrColor stroke;
-    double line_width;
-    double font_size;
-    double char_space;
-    double word_space;
-    double horiz_scale;
-    double leading;
-    double rise;
-    int render_mode;
-    const NiroFontInfo *font;
-    NrFaceSlot *ft_slot;
-    int clip_x0, clip_y0, clip_x1, clip_y1;
-} NrGState;
 
 typedef struct NrCtx {
     NiroRenderState *rs;
@@ -574,7 +589,7 @@ static void fill_current_path(NrCtx *ctx, bool even_odd) {
                 int rx = (int)floorf(xs[i + 1] + 0.5f);
                 if (lx < gs->clip_x0) lx = gs->clip_x0;
                 if (rx > gs->clip_x1) rx = gs->clip_x1;
-                fill_span_bgra(ctx->bits, ctx->buf_w, ctx->buf_h, lx, rx, y, gs->fill.r, gs->fill.g, gs->fill.b, 255);
+                fill_span_bgra(ctx->bits, ctx->buf_w, ctx->buf_h, lx, rx, y, gs->fill.r, gs->fill.g, gs->fill.b, gs->fill_alpha);
             }
         } else {
             int wind = 0;
@@ -585,7 +600,7 @@ static void fill_current_path(NrCtx *ctx, bool even_odd) {
                     int rx = (int)floorf(xs[i + 1] + 0.5f);
                     if (lx < gs->clip_x0) lx = gs->clip_x0;
                     if (rx > gs->clip_x1) rx = gs->clip_x1;
-                    fill_span_bgra(ctx->bits, ctx->buf_w, ctx->buf_h, lx, rx, y, gs->fill.r, gs->fill.g, gs->fill.b, 255);
+                    fill_span_bgra(ctx->bits, ctx->buf_w, ctx->buf_h, lx, rx, y, gs->fill.r, gs->fill.g, gs->fill.b, gs->fill_alpha);
                 }
             }
         }
@@ -621,7 +636,9 @@ static void draw_thick_segment(NrCtx *ctx, float x0, float y0, float x1, float y
             if (d <= r + 0.5f) {
                 float cov = r + 0.5f - d;
                 if (cov > 1.0f) cov = 1.0f;
-                blend_px_bgra(ctx->bits, ctx->buf_w, ctx->buf_h, x, y, col.r, col.g, col.b, (uint8_t)lroundf(cov * 255.0f));
+                uint32_t ca = (uint32_t)lroundf(cov * 255.0f);
+                uint8_t a = (uint8_t)((ca * (uint32_t)gs->stroke_alpha + 127u) / 255u);
+                blend_px_bgra(ctx->bits, ctx->buf_w, ctx->buf_h, x, y, col.r, col.g, col.b, a);
             }
         }
     }
@@ -712,6 +729,7 @@ static void render_glyph_code(NrCtx *ctx, uint32_t code, bool is_space_code) {
     int pitch = slot->bitmap.pitch;
 
     NrColor col = (gs->render_mode == 1) ? gs->stroke : gs->fill;
+    uint32_t text_alpha = (gs->render_mode == 1) ? (uint32_t)gs->stroke_alpha : (uint32_t)gs->fill_alpha;
     for (int row = 0; row < gh; row++) {
         int dy = gy0 + row;
         if (dy < gs->clip_y0 || dy >= gs->clip_y1) continue;
@@ -720,7 +738,10 @@ static void render_glyph_code(NrCtx *ctx, uint32_t code, bool is_space_code) {
             int dx = gx0 + col_i;
             if (dx < gs->clip_x0 || dx >= gs->clip_x1) continue;
             uint8_t a = src[col_i];
-            if (a > 0) blend_px_bgra(ctx->bits, ctx->buf_w, ctx->buf_h, dx, dy, col.r, col.g, col.b, a);
+            if (a > 0) {
+                if (text_alpha < 255u) a = (uint8_t)(((uint32_t)a * text_alpha + 127u) / 255u);
+                blend_px_bgra(ctx->bits, ctx->buf_w, ctx->buf_h, dx, dy, col.r, col.g, col.b, a);
+            }
         }
     }
 }
@@ -754,23 +775,63 @@ static void nr_jpeg_err_exit(j_common_ptr cinfo) {
     longjmp(e->jb, 1);
 }
 
+static uint8_t *decode_jpeg_buf(NiroSpan raw, bool gray_only, int64_t *out_w, int64_t *out_h, int *out_comp) {
+    struct jpeg_decompress_struct cinfo;
+    NrJpegErr jerr;
+    uint8_t *out = NULL;
+    cinfo.err = jpeg_std_error(&jerr.pub);
+    jerr.pub.error_exit = nr_jpeg_err_exit;
+    if (setjmp(jerr.jb)) {
+        jpeg_destroy_decompress(&cinfo);
+        free(out);
+        return NULL;
+    }
+    jpeg_create_decompress(&cinfo);
+    jpeg_mem_src(&cinfo, raw.ptr, (unsigned long)raw.len);
+    jpeg_read_header(&cinfo, TRUE);
+    cinfo.out_color_space = gray_only ? JCS_GRAYSCALE : JCS_RGB;
+    jpeg_start_decompress(&cinfo);
+    int64_t iw = (int64_t)cinfo.output_width;
+    int64_t ih = (int64_t)cinfo.output_height;
+    int comp = cinfo.output_components;
+    if (iw <= 0 || ih <= 0 || iw > 8192 || ih > 8192 || comp <= 0 || comp > 4) {
+        jpeg_destroy_decompress(&cinfo);
+        return NULL;
+    }
+    out = (uint8_t *)malloc((size_t)iw * (size_t)ih * (size_t)comp);
+    if (!out) { jpeg_destroy_decompress(&cinfo); return NULL; }
+    while (cinfo.output_scanline < cinfo.output_height) {
+        JSAMPROW row = out + (size_t)cinfo.output_scanline * (size_t)iw * (size_t)comp;
+        jpeg_read_scanlines(&cinfo, &row, 1);
+    }
+    jpeg_finish_decompress(&cinfo);
+    jpeg_destroy_decompress(&cinfo);
+    *out_w = iw; *out_h = ih; *out_comp = comp;
+    return out;
+}
+
 static bool draw_image_xobject(NrCtx *ctx, uint32_t xobj_num) {
-    NiroBuf ob = {0}, dec = {0};
+    HANDLE heap = ctx->rs->ft_heap;
+    NiroBuf ob = {0}, dec = {0}, sm_ob = {0}, sm_dec = {0};
+    niro_buf_init_heap(&ob, heap);
+    niro_buf_init_heap(&dec, heap);
+    niro_buf_init_heap(&sm_ob, heap);
+    niro_buf_init_heap(&sm_dec, heap);
     NiroSpan body = {0}, dict = {0}, raw = {0}, v = {0};
+    uint8_t *jpeg_rgb = NULL;
+    uint8_t *sm_jpeg = NULL;
+    bool ok = false;
+
     if (!niro_core_get_obj(ctx->doc, xobj_num, &ob, &body) ||
         !niro_core_read_stream(ctx->doc, body, &dict, &raw, NULL)) {
-        niro_buf_free(&ob);
-        return false;
+        goto done;
     }
 
     int64_t iw = 0, ih = 0, bpc = 8;
-    if (!niro_pdf_dict_get(dict, "Width", &v) || !niro_pdf_parse_int(v, &iw, NULL) || iw <= 0 || iw > 8192) { niro_buf_free(&ob); return false; }
-    if (!niro_pdf_dict_get(dict, "Height", &v) || !niro_pdf_parse_int(v, &ih, NULL) || ih <= 0 || ih > 8192) { niro_buf_free(&ob); return false; }
+    if (!niro_pdf_dict_get(dict, "Width", &v) || !niro_pdf_parse_int(v, &iw, NULL) || iw <= 0 || iw > 8192) goto done;
+    if (!niro_pdf_dict_get(dict, "Height", &v) || !niro_pdf_parse_int(v, &ih, NULL) || ih <= 0 || ih > 8192) goto done;
     if (niro_pdf_dict_get(dict, "BitsPerComponent", &v)) niro_pdf_parse_int(v, &bpc, NULL);
-    if (niro_pdf_dict_get(dict, "SMask", &v) || niro_pdf_dict_get(dict, "Mask", &v) || niro_pdf_dict_get(dict, "ImageMask", &v)) {
-        niro_buf_free(&ob);
-        return false; /* delegate masked images to MuPDF fallback */
-    }
+    if (niro_pdf_dict_get(dict, "Mask", &v) || niro_pdf_dict_get(dict, "ImageMask", &v)) goto done;
 
     NrGState *gs = &ctx->gs[ctx->gs_top];
     if (ctx->dry_run) {
@@ -779,43 +840,55 @@ static bool draw_image_xobject(NrCtx *ctx, uint32_t xobj_num) {
         nr_pt(gs->ctm, 0, 1, &p2x, &p2y); nr_pt(gs->ctm, 1, 1, &p3x, &p3y);
         expand_ink(ctx, p0x, p0y, p1x, p1y);
         expand_ink(ctx, p2x, p2y, p3x, p3y);
-        niro_buf_free(&ob);
-        return true;
+        ok = true;
+        goto done;
+    }
+
+    /* Optional 8-bit grayscale Image /SMask */
+    const uint8_t *sm_buf = NULL;
+    int64_t sm_w = 0, sm_h = 0;
+    if (niro_pdf_dict_get(dict, "SMask", &v)) {
+        v = niro_pdf_skip_ws(v);
+        char sm_nm[32] = {0};
+        if (!(v.len >= 5 && niro_pdf_parse_name(v, sm_nm, sizeof(sm_nm), NULL) && strcmp(sm_nm, "None") == 0)) {
+            uint32_t sm_obj = 0, sm_gen = 0;
+            if (!niro_pdf_parse_ref(v, &sm_obj, &sm_gen, NULL) || sm_obj == 0) goto done;
+            NiroSpan sb = {0}, sd = {0}, sraw = {0}, sv = {0};
+            if (!niro_core_get_obj(ctx->doc, sm_obj, &sm_ob, &sb) ||
+                !niro_core_read_stream(ctx->doc, sb, &sd, &sraw, NULL)) goto done;
+            int64_t sbpc = 8;
+            if (!niro_pdf_dict_get(sd, "Width", &sv) || !niro_pdf_parse_int(sv, &sm_w, NULL) || sm_w <= 0 || sm_w > 8192) goto done;
+            if (!niro_pdf_dict_get(sd, "Height", &sv) || !niro_pdf_parse_int(sv, &sm_h, NULL) || sm_h <= 0 || sm_h > 8192) goto done;
+            if (niro_pdf_dict_get(sd, "BitsPerComponent", &sv)) niro_pdf_parse_int(sv, &sbpc, NULL);
+            if (sbpc != 8) goto done;
+            char scs[32] = "DeviceGray";
+            if (niro_pdf_dict_get(sd, "ColorSpace", &sv)) niro_pdf_parse_name(sv, scs, sizeof(scs), NULL);
+            if (strcmp(scs, "DeviceGray") != 0 && strcmp(scs, "G") != 0) goto done;
+            char sfn[32] = {0};
+            bool shf = niro_pdf_dict_get(sd, "Filter", &sv) && niro_pdf_parse_name(sv, sfn, sizeof(sfn), NULL);
+            if (shf && (strcmp(sfn, "DCTDecode") == 0 || strcmp(sfn, "DCT") == 0)) {
+                int scomp = 1;
+                sm_jpeg = decode_jpeg_buf(sraw, true, &sm_w, &sm_h, &scomp);
+                if (!sm_jpeg || scomp != 1) goto done;
+                sm_buf = sm_jpeg;
+            } else if (!shf || strcmp(sfn, "FlateDecode") == 0 || strcmp(sfn, "Fl") == 0) {
+                if (!niro_core_decompress_stream_z(ctx->doc, sd, sraw, &sm_dec, ctx->rs->ic) ||
+                    sm_dec.len < (size_t)sm_w * (size_t)sm_h) goto done;
+                sm_buf = sm_dec.data;
+            } else {
+                goto done;
+            }
+        }
     }
 
     char fname[32] = {0};
     bool has_filter = niro_pdf_dict_get(dict, "Filter", &v) && niro_pdf_parse_name(v, fname, sizeof(fname), NULL);
     int comp = 3;
     const uint8_t *rgb = NULL;
-    uint8_t *jpeg_rgb = NULL;
 
     if (has_filter && (strcmp(fname, "DCTDecode") == 0 || strcmp(fname, "DCT") == 0)) {
-        struct jpeg_decompress_struct cinfo;
-        NrJpegErr jerr;
-        cinfo.err = jpeg_std_error(&jerr.pub);
-        jerr.pub.error_exit = nr_jpeg_err_exit;
-        if (setjmp(jerr.jb)) {
-            jpeg_destroy_decompress(&cinfo);
-            free(jpeg_rgb);
-            niro_buf_free(&ob);
-            return false;
-        }
-        jpeg_create_decompress(&cinfo);
-        jpeg_mem_src(&cinfo, raw.ptr, (unsigned long)raw.len);
-        jpeg_read_header(&cinfo, TRUE);
-        cinfo.out_color_space = JCS_RGB;
-        jpeg_start_decompress(&cinfo);
-        iw = (int64_t)cinfo.output_width;
-        ih = (int64_t)cinfo.output_height;
-        comp = cinfo.output_components;
-        jpeg_rgb = (uint8_t *)malloc((size_t)iw * (size_t)ih * (size_t)comp);
-        if (!jpeg_rgb) { jpeg_destroy_decompress(&cinfo); niro_buf_free(&ob); return false; }
-        while (cinfo.output_scanline < cinfo.output_height) {
-            JSAMPROW row = jpeg_rgb + (size_t)cinfo.output_scanline * (size_t)iw * (size_t)comp;
-            jpeg_read_scanlines(&cinfo, &row, 1);
-        }
-        jpeg_finish_decompress(&cinfo);
-        jpeg_destroy_decompress(&cinfo);
+        jpeg_rgb = decode_jpeg_buf(raw, false, &iw, &ih, &comp);
+        if (!jpeg_rgb) goto done;
         rgb = jpeg_rgb;
     } else if (bpc == 8 && (!has_filter || strcmp(fname, "FlateDecode") == 0 || strcmp(fname, "Fl") == 0)) {
         char cs[32] = "DeviceRGB";
@@ -823,14 +896,12 @@ static bool draw_image_xobject(NrCtx *ctx, uint32_t xobj_num) {
         if (strcmp(cs, "DeviceGray") == 0 || strcmp(cs, "G") == 0) comp = 1;
         else if (strcmp(cs, "DeviceRGB") == 0 || strcmp(cs, "RGB") == 0) comp = 3;
         else if (strcmp(cs, "DeviceCMYK") == 0 || strcmp(cs, "CMYK") == 0) comp = 4;
-        else { niro_buf_free(&ob); return false; }
-        if (!niro_core_decompress_stream(ctx->doc, dict, raw, &dec) || dec.len < (size_t)iw * (size_t)ih * (size_t)comp) {
-            niro_buf_free(&dec); niro_buf_free(&ob); return false;
-        }
+        else goto done;
+        if (!niro_core_decompress_stream_z(ctx->doc, dict, raw, &dec, ctx->rs->ic) ||
+            dec.len < (size_t)iw * (size_t)ih * (size_t)comp) goto done;
         rgb = dec.data;
     } else {
-        niro_buf_free(&ob);
-        return false;
+        goto done;
     }
 
     /* Blit image quad via inverse CTM inside current band clip */
@@ -849,6 +920,7 @@ static bool draw_image_xobject(NrCtx *ctx, uint32_t xobj_num) {
         if (y1 > gs->clip_y1) y1 = gs->clip_y1;
 
         double inv_det = 1.0 / det;
+        uint32_t fa = (uint32_t)gs->fill_alpha;
         for (int y = y0; y < y1; y++) {
             double py = (double)y + 0.5 - gs->ctm.f;
             for (int x = x0; x < x1; x++) {
@@ -861,6 +933,17 @@ static bool draw_image_xobject(NrCtx *ctx, uint32_t xobj_num) {
                 if (sx >= iw) sx = (int)iw - 1;
                 if (sy >= ih) sy = (int)ih - 1;
                 if (sy < 0) sy = 0;
+                uint32_t a = fa;
+                if (sm_buf) {
+                    int msx = (int)(u * (double)sm_w);
+                    int msy = (int)((1.0 - vv) * (double)sm_h);
+                    if (msx >= sm_w) msx = (int)sm_w - 1;
+                    if (msy >= sm_h) msy = (int)sm_h - 1;
+                    if (msy < 0) msy = 0;
+                    uint32_t ma = sm_buf[(size_t)msy * (size_t)sm_w + (size_t)msx];
+                    a = (ma * fa + 127u) / 255u;
+                    if (a == 0) continue;
+                }
                 const uint8_t *sp = rgb + ((size_t)sy * (size_t)iw + (size_t)sx) * (size_t)comp;
                 uint8_t r, g, b;
                 if (comp == 1) { r = g = b = sp[0]; }
@@ -868,15 +951,304 @@ static bool draw_image_xobject(NrCtx *ctx, uint32_t xobj_num) {
                     NrColor c = cmyk_to_rgb(sp[0] / 255.0, sp[1] / 255.0, sp[2] / 255.0, sp[3] / 255.0);
                     r = c.r; g = c.g; b = c.b;
                 } else { r = sp[0]; g = sp[1]; b = sp[2]; }
-                blend_px_bgra(ctx->bits, ctx->buf_w, ctx->buf_h, x, y, r, g, b, 255);
+                blend_px_bgra(ctx->bits, ctx->buf_w, ctx->buf_h, x, y, r, g, b, (uint8_t)a);
             }
         }
     }
+    ok = true;
 
+done:
+    free(sm_jpeg);
     free(jpeg_rgb);
+    niro_buf_free(&sm_dec);
+    niro_buf_free(&sm_ob);
     niro_buf_free(&dec);
     niro_buf_free(&ob);
-    return true;
+    return ok;
+}
+
+/* --- Native Shading (Type 2 Axial & Type 3 Radial, FunctionType 2 & 3) --- */
+
+static int parse_num_array(const NiroCoreDoc *doc, NiroSpan val, HANDLE heap, double *out, int max_n) {
+    NiroBuf tmp = {0};
+    niro_buf_init_heap(&tmp, heap);
+    NiroSpan arr = {0};
+    int cnt = 0;
+    if (niro_core_resolve_val(doc, val, &tmp, &arr)) {
+        NiroSpan ac = arr, el = {0};
+        while (cnt < max_n && niro_pdf_array_next(&ac, &el) && niro_pdf_parse_number(el, &out[cnt], NULL)) {
+            cnt++;
+        }
+    }
+    niro_buf_free(&tmp);
+    return cnt;
+}
+
+static bool eval_pdf_function(const NiroCoreDoc *doc, HANDLE heap, NiroSpan fn_val, double t, double *out, int max_out, int *out_n, int depth) {
+    if (depth > 4) return false;
+    NiroBuf tmp = {0};
+    niro_buf_init_heap(&tmp, heap);
+    NiroSpan d = {0};
+    bool ok = false;
+    if (!niro_core_resolve_val(doc, fn_val, &tmp, &d)) goto done;
+
+    int64_t ftype = 0;
+    NiroSpan v = {0};
+    if (!niro_pdf_dict_get(d, "FunctionType", &v) || !niro_pdf_parse_int(v, &ftype, NULL)) goto done;
+
+    double dom[2] = { 0.0, 1.0 };
+    if (niro_pdf_dict_get(d, "Domain", &v)) {
+        double dt[2];
+        if (parse_num_array(doc, v, heap, dt, 2) == 2) { dom[0] = dt[0]; dom[1] = dt[1]; }
+    }
+    if (t < dom[0]) t = dom[0];
+    if (t > dom[1]) t = dom[1];
+
+    if (ftype == 2) {
+        double c0[4] = { 0.0, 0.0, 0.0, 0.0 };
+        double c1[4] = { 1.0, 1.0, 1.0, 1.0 };
+        int n0 = 1, n1 = 1;
+        if (niro_pdf_dict_get(d, "C0", &v)) {
+            int k = parse_num_array(doc, v, heap, c0, 4);
+            if (k > 0) n0 = k;
+        }
+        if (niro_pdf_dict_get(d, "C1", &v)) {
+            int k = parse_num_array(doc, v, heap, c1, 4);
+            if (k > 0) n1 = k;
+        }
+        int n = n0 > n1 ? n0 : n1;
+        if (n > max_out) n = max_out;
+        double exp_n = 1.0;
+        if (niro_pdf_dict_get(d, "N", &v)) niro_pdf_parse_number(v, &exp_n, NULL);
+        double span = dom[1] - dom[0];
+        double u = (fabs(span) > 1e-12) ? (t - dom[0]) / span : 0.0;
+        if (u < 0.0) u = 0.0; else if (u > 1.0) u = 1.0;
+        double p = pow(u, exp_n);
+        for (int i = 0; i < n; i++) {
+            double r = c0[i] + p * (c1[i] - c0[i]);
+            if (r < 0.0) r = 0.0; else if (r > 1.0) r = 1.0;
+            out[i] = r;
+        }
+        *out_n = n;
+        ok = true;
+    } else if (ftype == 3) {
+        NiroBuf fb = {0}, bb = {0}, eb = {0};
+        niro_buf_init_heap(&fb, heap);
+        niro_buf_init_heap(&bb, heap);
+        niro_buf_init_heap(&eb, heap);
+        NiroSpan farr = {0};
+        NiroSpan fn_items[16];
+        int fn_cnt = 0;
+        if (niro_pdf_dict_get(d, "Functions", &v) && niro_core_resolve_val(doc, v, &fb, &farr)) {
+            NiroSpan ac = farr, el = {0};
+            while (fn_cnt < 16 && niro_pdf_array_next(&ac, &el)) fn_items[fn_cnt++] = el;
+        }
+        double bounds[16]; int b_cnt = 0;
+        if (niro_pdf_dict_get(d, "Bounds", &v)) b_cnt = parse_num_array(doc, v, heap, bounds, 16);
+        double encode[32]; int e_cnt = 0;
+        if (niro_pdf_dict_get(d, "Encode", &v)) e_cnt = parse_num_array(doc, v, heap, encode, 32);
+        if (fn_cnt > 0 && b_cnt == fn_cnt - 1 && e_cnt >= fn_cnt * 2) {
+            int k = 0;
+            while (k < b_cnt && t >= bounds[k]) k++;
+            double lo = (k == 0) ? dom[0] : bounds[k - 1];
+            double hi = (k == b_cnt) ? dom[1] : bounds[k];
+            double e0 = encode[k * 2], e1 = encode[k * 2 + 1];
+            double span = hi - lo;
+            double sub_t = (fabs(span) > 1e-12) ? (e0 + ((t - lo) / span) * (e1 - e0)) : e0;
+            ok = eval_pdf_function(doc, heap, fn_items[k], sub_t, out, max_out, out_n, depth + 1);
+        }
+        niro_buf_free(&eb); niro_buf_free(&bb); niro_buf_free(&fb);
+    }
+
+done:
+    niro_buf_free(&tmp);
+    return ok;
+}
+
+static bool draw_shading(NrCtx *ctx, uint32_t sh_obj) {
+    HANDLE heap = ctx->rs->ft_heap;
+    NiroBuf sb = {0}, tmp = {0};
+    niro_buf_init_heap(&sb, heap);
+    niro_buf_init_heap(&tmp, heap);
+    NiroSpan d = {0}, v = {0}, rv = {0};
+    bool ok = false;
+
+    if (!niro_core_get_obj(ctx->doc, sh_obj, &sb, &d)) goto done;
+    int64_t sh_type = 0;
+    if (!niro_pdf_dict_get(d, "ShadingType", &v) || !niro_pdf_parse_int(v, &sh_type, NULL)) goto done;
+    if (sh_type != 2 && sh_type != 3) goto done;
+
+    char cs[32] = {0};
+    if (!niro_pdf_dict_get(d, "ColorSpace", &v) || !niro_core_resolve_val(ctx->doc, v, &tmp, &rv) ||
+        !niro_pdf_parse_name(rv, cs, sizeof(cs), NULL)) goto done;
+    int comp = 0;
+    if (strcmp(cs, "DeviceGray") == 0 || strcmp(cs, "G") == 0) comp = 1;
+    else if (strcmp(cs, "DeviceRGB") == 0 || strcmp(cs, "RGB") == 0) comp = 3;
+    else if (strcmp(cs, "DeviceCMYK") == 0 || strcmp(cs, "CMYK") == 0) comp = 4;
+    else goto done;
+
+    double coords[6] = {0};
+    int need_coords = (sh_type == 2) ? 4 : 6;
+    if (!niro_pdf_dict_get(d, "Coords", &v) || parse_num_array(ctx->doc, v, heap, coords, 6) < need_coords) goto done;
+
+    double dom[2] = { 0.0, 1.0 };
+    if (niro_pdf_dict_get(d, "Domain", &v)) {
+        double dt[2];
+        if (parse_num_array(ctx->doc, v, heap, dt, 2) == 2) { dom[0] = dt[0]; dom[1] = dt[1]; }
+    }
+
+    bool ext0 = false, ext1 = false;
+    if (niro_pdf_dict_get(d, "Extend", &v)) {
+        NiroBuf eb = {0}; niro_buf_init_heap(&eb, heap);
+        NiroSpan ea = {0};
+        if (niro_core_resolve_val(ctx->doc, v, &eb, &ea)) {
+            NiroSpan ac = ea, el = {0};
+            if (niro_pdf_array_next(&ac, &el)) {
+                el = niro_pdf_skip_ws(el);
+                ext0 = (el.len >= 4 && memcmp(el.ptr, "true", 4) == 0);
+            }
+            if (niro_pdf_array_next(&ac, &el)) {
+                el = niro_pdf_skip_ws(el);
+                ext1 = (el.len >= 4 && memcmp(el.ptr, "true", 4) == 0);
+            }
+        }
+        niro_buf_free(&eb);
+    }
+
+    double bbox[4] = {0};
+    bool has_bbox = false;
+    if (niro_pdf_dict_get(d, "BBox", &v) && parse_num_array(ctx->doc, v, heap, bbox, 4) == 4) {
+        has_bbox = true;
+    }
+
+    NrGState *gs = &ctx->gs[ctx->gs_top];
+    if (ctx->dry_run) {
+        if (has_bbox) {
+            double p0x, p0y, p1x, p1y, p2x, p2y, p3x, p3y;
+            nr_pt(gs->ctm, bbox[0], bbox[1], &p0x, &p0y);
+            nr_pt(gs->ctm, bbox[2], bbox[1], &p1x, &p1y);
+            nr_pt(gs->ctm, bbox[0], bbox[3], &p2x, &p2y);
+            nr_pt(gs->ctm, bbox[2], bbox[3], &p3x, &p3y);
+            expand_ink(ctx, p0x, p0y, p1x, p1y);
+            expand_ink(ctx, p2x, p2y, p3x, p3y);
+        }
+        ok = true;
+        goto done;
+    }
+
+    NiroSpan fn_val = {0};
+    if (!niro_pdf_dict_get(d, "Function", &fn_val)) goto done;
+
+    /* Pre-sample function into 256-entry RGB LUT on stack */
+    NrColor lut[256];
+    for (int i = 0; i < 256; i++) {
+        double t = dom[0] + (dom[1] - dom[0]) * ((double)i / 255.0);
+        double fv[4] = {0}; int fn = 0;
+        if (!eval_pdf_function(ctx->doc, heap, fn_val, t, fv, 4, &fn, 0) || fn < comp) goto done;
+        if (comp == 1) {
+            uint8_t g = (uint8_t)lround(fv[0] * 255.0);
+            lut[i] = (NrColor){ g, g, g };
+        } else if (comp == 4) {
+            lut[i] = cmyk_to_rgb(fv[0], fv[1], fv[2], fv[3]);
+        } else {
+            lut[i] = (NrColor){
+                (uint8_t)lround(fv[0] * 255.0),
+                (uint8_t)lround(fv[1] * 255.0),
+                (uint8_t)lround(fv[2] * 255.0)
+            };
+        }
+    }
+
+    double det = gs->ctm.a * gs->ctm.d - gs->ctm.b * gs->ctm.c;
+    if (fabs(det) <= 1e-8) goto done;
+    double inv_det = 1.0 / det;
+
+    int x0 = gs->clip_x0, y0 = gs->clip_y0, x1 = gs->clip_x1, y1 = gs->clip_y1;
+    if (has_bbox) {
+        double p0x, p0y, p1x, p1y, p2x, p2y, p3x, p3y;
+        nr_pt(gs->ctm, bbox[0], bbox[1], &p0x, &p0y);
+        nr_pt(gs->ctm, bbox[2], bbox[1], &p1x, &p1y);
+        nr_pt(gs->ctm, bbox[0], bbox[3], &p2x, &p2y);
+        nr_pt(gs->ctm, bbox[2], bbox[3], &p3x, &p3y);
+        int bx0 = (int)floor(fmin(fmin(p0x, p1x), fmin(p2x, p3x)));
+        int bx1 = (int)ceil (fmax(fmax(p0x, p1x), fmax(p2x, p3x)));
+        int by0 = (int)floor(fmin(fmin(p0y, p1y), fmin(p2y, p3y)));
+        int by1 = (int)ceil (fmax(fmax(p0y, p1y), fmax(p2y, p3y)));
+        if (bx0 > x0) x0 = bx0;
+        if (bx1 < x1) x1 = bx1;
+        if (by0 > y0) y0 = by0;
+        if (by1 < y1) y1 = by1;
+    }
+
+    double cx0 = coords[0], cy0 = coords[1];
+    double sdx = (sh_type == 2) ? (coords[2] - coords[0]) : (coords[3] - coords[0]);
+    double sdy = (sh_type == 2) ? (coords[3] - coords[1]) : (coords[4] - coords[1]);
+    double len2 = sdx * sdx + sdy * sdy;
+    if (sh_type == 2 && len2 < 1e-12) goto done;
+    double r0 = (sh_type == 3) ? coords[2] : 0.0;
+    double r1 = (sh_type == 3) ? coords[5] : 0.0;
+    double dr = r1 - r0;
+    double qa = len2 - dr * dr;
+
+    uint8_t fa = gs->fill_alpha;
+    for (int y = y0; y < y1; y++) {
+        double dy_dev = (double)y + 0.5 - gs->ctm.f;
+        for (int x = x0; x < x1; x++) {
+            double dx_dev = (double)x + 0.5 - gs->ctm.e;
+            double ux = (dx_dev * gs->ctm.d - dy_dev * gs->ctm.c) * inv_det;
+            double uy = (dy_dev * gs->ctm.a - dx_dev * gs->ctm.b) * inv_det;
+            double s = 0.0;
+            bool valid = false;
+
+            if (sh_type == 2) {
+                s = ((ux - cx0) * sdx + (uy - cy0) * sdy) / len2;
+                if (s < 0.0) { if (!ext0) continue; s = 0.0; }
+                else if (s > 1.0) { if (!ext1) continue; s = 1.0; }
+                valid = true;
+            } else {
+                double ox = ux - cx0, oy = uy - cy0;
+                double qb = -(ox * sdx + oy * sdy + r0 * dr);
+                double qc = ox * ox + oy * oy - r0 * r0;
+                if (fabs(qa) < 1e-12) {
+                    if (fabs(qb) > 1e-12) {
+                        double cand = -qc / (2.0 * qb);
+                        if (r0 + cand * dr >= 0.0) {
+                            if (cand >= 0.0 && cand <= 1.0) { s = cand; valid = true; }
+                            else if (cand < 0.0 && ext0) { s = 0.0; valid = true; }
+                            else if (cand > 1.0 && ext1) { s = 1.0; valid = true; }
+                        }
+                    }
+                } else {
+                    double disc = qb * qb - qa * qc;
+                    if (disc >= 0.0) {
+                        double sq = sqrt(disc);
+                        double t1 = (-qb + sq) / qa;
+                        double t2 = (-qb - sq) / qa;
+                        if (t1 < t2) { double tmp_t = t1; t1 = t2; t2 = tmp_t; }
+                        double cands[2] = { t1, t2 };
+                        for (int k = 0; k < 2; k++) {
+                            double cand = cands[k];
+                            if (r0 + cand * dr < 0.0) continue;
+                            if (cand >= 0.0 && cand <= 1.0) { s = cand; valid = true; break; }
+                            if (cand < 0.0 && ext0) { s = 0.0; valid = true; break; }
+                            if (cand > 1.0 && ext1) { s = 1.0; valid = true; break; }
+                        }
+                    }
+                }
+            }
+            if (!valid) continue;
+            int idx = (int)lround(s * 255.0);
+            if (idx < 0) idx = 0; else if (idx > 255) idx = 255;
+            NrColor c = lut[idx];
+            blend_px_bgra(ctx->bits, ctx->buf_w, ctx->buf_h, x, y, c.r, c.g, c.b, fa);
+        }
+    }
+    ok = true;
+
+done:
+    niro_buf_free(&tmp);
+    niro_buf_free(&sb);
+    return ok;
 }
 
 typedef struct NrOpArg {
@@ -935,14 +1307,20 @@ static void exec_stream(NrCtx *ctx, const uint8_t *data, size_t len, const NrRes
 
         NrGState *gs = &ctx->gs[ctx->gs_top];
 
-        /* Bail out cleanly on unsupported complex operators */
-        if ((olen == 2 && os[0] == 'B' && os[1] == 'I') ||
-            (olen == 2 && os[0] == 's' && os[1] == 'h')) {
+        /* Bail out cleanly on unsupported inline images */
+        if (olen == 2 && os[0] == 'B' && os[1] == 'I') {
             ctx->bail = true;
             break;
         }
 
-        if (olen == 1 && os[0] == 'q') {
+        if (olen == 2 && os[0] == 's' && os[1] == 'h' && argc >= 1 && args[argc-1].kind == 1) {
+            char shname[32] = {0};
+            uint32_t shobj = 0;
+            if (niro_pdf_parse_name(args[argc-1].span, shname, sizeof(shname), NULL)) {
+                shobj = find_res(res->shadings, res->shading_cnt, shname);
+            }
+            if (shobj == 0 || !draw_shading(ctx, shobj)) { ctx->bail = true; break; }
+        } else if (olen == 1 && os[0] == 'q') {
             if (ctx->gs_top < NR_MAX_GS_STACK - 1) { ctx->gs[ctx->gs_top + 1] = ctx->gs[ctx->gs_top]; ctx->gs_top++; }
         } else if (olen == 1 && os[0] == 'Q') {
             if (ctx->gs_top > 0) ctx->gs_top--;
@@ -953,7 +1331,7 @@ static void exec_stream(NrCtx *ctx, const uint8_t *data, size_t len, const NrRes
             char gname[32] = {0};
             if (niro_pdf_parse_name(args[argc-1].span, gname, sizeof(gname), NULL)) {
                 uint32_t gobj = find_res(res->gs, res->gs_cnt, gname);
-                if (gobj > 0 && !check_extgstate_safe(ctx->doc, gobj)) { ctx->bail = true; break; }
+                if (gobj > 0 && !apply_extgstate(ctx->doc, gobj, ctx->rs->ft_heap, gs)) { ctx->bail = true; break; }
             }
         } else if (olen == 1 && os[0] == 'w' && argc >= 1) {
             gs->line_width = args[argc-1].num;
@@ -1231,6 +1609,8 @@ NiroRenderStatus niro_render_page_to_bgra(
     ctx.band_y1 = band_y1 > buf_h ? buf_h : band_y1;
     ctx.base_mat = build_pdf_to_pixel_mat(eff_crop, total_rot, px_per_pt, (double)origin_x, (double)origin_y);
     ctx.gs[0].ctm = ctx.base_mat;
+    ctx.gs[0].fill_alpha = 255;
+    ctx.gs[0].stroke_alpha = 255;
     ctx.gs[0].line_width = 1.0;
     ctx.gs[0].horiz_scale = 1.0;
     ctx.gs[0].clip_x0 = 0;
@@ -1286,6 +1666,8 @@ NiroRenderStatus niro_render_compute_ink_bbox(
     ctx.dry_run = true;
     /* Work directly in top-down crop-relative PDF points */
     ctx.gs[0].ctm = (NrMat){ 1, 0, 0, -1, -pi.crop_box.x0, pi.crop_box.y1 };
+    ctx.gs[0].fill_alpha = 255;
+    ctx.gs[0].stroke_alpha = 255;
     ctx.gs[0].line_width = 1.0;
     ctx.gs[0].horiz_scale = 1.0;
     ctx.tm = nr_id();

@@ -81,6 +81,133 @@ static bool create_mini_spanish_pdf(const wchar_t *path_w) {
     return write_bytes_file(path_w, buf, pos);
 }
 
+/* Helper to emit a valid PDF-1.4 file with arbitrary numbered objects (1..count) */
+static bool write_objs_pdf(const wchar_t *path_w, const char **objs, int count) {
+    char *buf = (char *)malloc(65536);
+    if (!buf) return false;
+    size_t pos = 0;
+    size_t offs[32];
+    if (count > 31) { free(buf); return false; }
+    pos += (size_t)snprintf(buf + pos, 65536 - pos, "%%PDF-1.4\n");
+    for (int i = 0; i < count; i++) {
+        offs[i] = pos;
+        pos += (size_t)snprintf(buf + pos, 65536 - pos, "%d 0 obj\n%s\nendobj\n", i + 1, objs[i]);
+    }
+    size_t xref_pos = pos;
+    pos += (size_t)snprintf(buf + pos, 65536 - pos, "xref\n0 %d\n0000000000 65535 f \n", count + 1);
+    for (int i = 0; i < count; i++) {
+        pos += (size_t)snprintf(buf + pos, 65536 - pos, "%010zu 00000 n \n", offs[i]);
+    }
+    pos += (size_t)snprintf(buf + pos, 65536 - pos,
+        "trailer\n<< /Size %d /Root 1 0 R >>\nstartxref\n%zu\n%%%%EOF\n", count + 1, xref_pos);
+    bool ok = write_bytes_file(path_w, buf, pos);
+    free(buf);
+    return ok;
+}
+
+static bool create_hyphen_pdf(const wchar_t *path_w) {
+    const char *cs = "BT /F1 14 Tf 40 700 Td (Hola Je-) Tj 0 -18 Td (s\xfas!) Tj ET";
+    char cobj[512];
+    snprintf(cobj, sizeof(cobj), "<< /Length %zu >>\nstream\n%s\nendstream", strlen(cs), cs);
+    const char *objs[5] = {
+        "<< /Type /Catalog /Pages 2 0 R >>",
+        "<< /Type /Pages /Count 1 /Kids [ 4 0 R ] >>",
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>",
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 400 800] /Resources << /Font << /F1 3 0 R >> >> /Contents 5 0 R >>",
+        cobj
+    };
+    return write_objs_pdf(path_w, objs, 5);
+}
+
+static bool create_shading_pdf(const wchar_t *path_w) {
+    const char *cs = "q /Sh1 sh Q q /Sh2 sh Q";
+    char cobj[256];
+    snprintf(cobj, sizeof(cobj), "<< /Length %zu >>\nstream\n%s\nendstream", strlen(cs), cs);
+    const char *objs[8] = {
+        "<< /Type /Catalog /Pages 2 0 R >>",
+        "<< /Type /Pages /Count 1 /Kids [ 3 0 R ] >>",
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Resources << /Shading << /Sh1 6 0 R /Sh2 7 0 R >> >> /Contents 4 0 R >>",
+        cobj,
+        "<< /FunctionType 2 /Domain [0 1] /C0 [1 0 0] /C1 [0 0 1] /N 1 >>",
+        "<< /ShadingType 2 /ColorSpace /DeviceRGB /Coords [0 0 200 0] /BBox [0 100 200 200] /Extend [true true] /Function 5 0 R >>",
+        "<< /ShadingType 3 /ColorSpace /DeviceRGB /Coords [100 50 0 100 50 45] /BBox [0 0 200 100] /Extend [false false] /Function 5 0 R >>",
+        "<< >>"
+    };
+    return write_objs_pdf(path_w, objs, 7);
+}
+
+static bool create_alpha_smask_pdf(const wchar_t *path_w) {
+    /* 2x1 RGB blue/blue image with 2x1 grayscale SMask (1=near-transparent, 255=opaque); avoid NUL bytes for %s */
+    const unsigned char img_raw[6] = { 1, 1, 255, 1, 1, 255 };
+    const unsigned char sm_raw[2]  = { 1, 255 };
+    char img_obj[256], sm_obj[256], cobj[256];
+    snprintf(img_obj, sizeof(img_obj),
+        "<< /Type /XObject /Subtype /Image /Width 2 /Height 1 /ColorSpace /DeviceRGB /BitsPerComponent 8 /SMask 6 0 R /Length 6 >>\nstream\n%c%c%c%c%c%c\nendstream",
+        img_raw[0], img_raw[1], img_raw[2], img_raw[3], img_raw[4], img_raw[5]);
+    snprintf(sm_obj, sizeof(sm_obj),
+        "<< /Type /XObject /Subtype /Image /Width 2 /Height 1 /ColorSpace /DeviceGray /BitsPerComponent 8 /Length 2 >>\nstream\n%c%c\nendstream",
+        sm_raw[0], sm_raw[1]);
+    const char *cs = "q /GS1 gs 1 0 0 rg 0 100 100 100 re f Q q 200 0 0 100 0 0 cm /Im1 Do Q";
+    snprintf(cobj, sizeof(cobj), "<< /Length %zu >>\nstream\n%s\nendstream", strlen(cs), cs);
+    const char *objs[7] = {
+        "<< /Type /Catalog /Pages 2 0 R >>",
+        "<< /Type /Pages /Count 1 /Kids [ 3 0 R ] >>",
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Resources << /ExtGState << /GS1 7 0 R >> /XObject << /Im1 5 0 R >> >> /Contents 4 0 R >>",
+        cobj,
+        img_obj,
+        sm_obj,
+        "<< /Type /ExtGState /ca 0.5 /CA 0.5 >>"
+    };
+    return write_objs_pdf(path_w, objs, 7);
+}
+
+static bool create_blend_multiply_pdf(const wchar_t *path_w) {
+    const char *cs = "q /GS1 gs 0.5 0.2 0.8 rg 20 20 100 100 re f Q";
+    char cobj[256];
+    snprintf(cobj, sizeof(cobj), "<< /Length %zu >>\nstream\n%s\nendstream", strlen(cs), cs);
+    const char *objs[5] = {
+        "<< /Type /Catalog /Pages 2 0 R >>",
+        "<< /Type /Pages /Count 1 /Kids [ 3 0 R ] >>",
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Resources << /ExtGState << /GS1 5 0 R >> >> /Contents 4 0 R >>",
+        cobj,
+        "<< /Type /ExtGState /BM /Multiply >>"
+    };
+    return write_objs_pdf(path_w, objs, 5);
+}
+
+static bool create_corrupt_stream_pdf(const wchar_t *path_w) {
+    const char *objs[4] = {
+        "<< /Type /Catalog /Pages 2 0 R >>",
+        "<< /Type /Pages /Count 1 /Kids [ 3 0 R ] >>",
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Contents 4 0 R >>",
+        "<< /Filter /FlateDecode /Length 12 >>\nstream\nNOTVALIDZLIB\nendstream"
+    };
+    return write_objs_pdf(path_w, objs, 4);
+}
+
+static bool create_unicode_tounicode_pdf(const wchar_t *path_w) {
+    const char *cmap =
+        "/CIDInit /ProcSet findresource begin\n12 dict begin\nbegincmap\n"
+        "1 begincodespacerange\n<01> <09>\nendcodespacerange\n"
+        "9 beginbfchar\n"
+        "<01> <00E1>\n<02> <0072>\n<03> <0062>\n<04> <006F>\n<05> <006C>\n"
+        "<06> <03B1>\n<07> <03B2>\n<08> <03B3>\n<09> <043C>\n"
+        "endbfchar\nendcmap\n";
+    char cmobj[1024], cobj[256];
+    snprintf(cmobj, sizeof(cmobj), "<< /Length %zu >>\nstream\n%s\nendstream", strlen(cmap), cmap);
+    const char *cs = "BT /F1 14 Tf 30 700 Td <0102030405200607082009> Tj ET";
+    snprintf(cobj, sizeof(cobj), "<< /Length %zu >>\nstream\n%s\nendstream", strlen(cs), cs);
+    const char *objs[6] = {
+        "<< /Type /Catalog /Pages 2 0 R >>",
+        "<< /Type /Pages /Count 1 /Kids [ 3 0 R ] >>",
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 400 800] /Resources << /Font << /F1 5 0 R >> >> /Contents 4 0 R >>",
+        cobj,
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding /ToUnicode 6 0 R >>",
+        cmobj
+    };
+    return write_objs_pdf(path_w, objs, 6);
+}
+
 static void delete_dir_contents(const wchar_t *dir) {
     wchar_t pat[MAX_PATH * 2];
     swprintf(pat, MAX_PATH * 2, L"%s\\*", dir);
@@ -435,6 +562,152 @@ int run_selftest(void) {
     }
 
     pdf_engine_destroy(eng);
+
+    /* Expanded NiroCore corpus: hyphenation, Shading, ca/SMask, fallback BM, corrupt stream, Unicode ToUnicode */
+    {
+        wchar_t p_hyph[MAX_PATH * 2], p_shad[MAX_PATH * 2], p_smask[MAX_PATH * 2];
+        wchar_t p_bm[MAX_PATH * 2], p_badz[MAX_PATH * 2], p_uni[MAX_PATH * 2];
+        swprintf(p_hyph,  MAX_PATH * 2, L"%s\\hyph.pdf",  test_dir);
+        swprintf(p_shad,  MAX_PATH * 2, L"%s\\shad.pdf",  test_dir);
+        swprintf(p_smask, MAX_PATH * 2, L"%s\\smask.pdf", test_dir);
+        swprintf(p_bm,    MAX_PATH * 2, L"%s\\bm.pdf",    test_dir);
+        swprintf(p_badz,  MAX_PATH * 2, L"%s\\badz.pdf",  test_dir);
+        swprintf(p_uni,   MAX_PATH * 2, L"%s\\uni.pdf",   test_dir);
+
+        PdfEngineState *e2 = pdf_engine_create(NIRO_MUPDF_STORE_BYTES);
+        /* 1. Hyphenated line-break search ("Je-\nsús" -> "jesus") */
+        bool hyph_ok = false;
+        int32_t hyph_cnt = -1;
+        if (create_hyphen_pdf(p_hyph) && pdf_engine_open_ex(e2, p_hyph, NULL, &pc, &pw, &ph, &npw, err, 256)) {
+            SearchClient *sc2 = search_client_create(NULL);
+            search_client_start(sc2, e2, L"jesus", 0, false);
+            search_client_wait(sc2);
+            hyph_cnt = search_client_match_count(sc2);
+            /* Split across 2 lines yields 2 highlight rects on page 0 for the single word */
+            int32_t hmc = 0;
+            const SearchMatch *hm = search_client_lock_matches(sc2, &hmc);
+            hyph_ok = (hm && hmc >= 1 && hm[0].page_index == 0 && hyph_cnt == 2);
+            search_client_unlock_matches(sc2);
+            search_client_destroy(sc2);
+            pdf_engine_close(e2);
+        }
+        if (!hyph_ok) st_log(h_out, "  [DIAG hyph] count=%d\n", hyph_cnt);
+        ST_CHECK(hyph_ok, "hyphenated line-break search joins 'Je-\\nsus' -> 'jesus'");
+
+        /* 2. Native Type 2 Axial & Type 3 Radial Shading (zero fallback) */
+        bool shad_ok = false;
+        if (create_shading_pdf(p_shad) && pdf_engine_open_ex(e2, p_shad, NULL, &pc, &pw, &ph, &npw, err, 256)) {
+            ViewportLayout svp; viewport_init(&svp, pc, pw, ph);
+            int px0 = 0, py0 = 0, ppw = 0, pph = 0;
+            pdf_engine_single_page_layout(&svp, 0, 260, 260, 1.0, 24.0, 0.0, 0.0, &px0, &py0, &ppw, &pph, NULL, NULL);
+            BITMAPINFO bmi; memset(&bmi, 0, sizeof(bmi));
+            bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+            bmi.bmiHeader.biWidth = 260; bmi.bmiHeader.biHeight = -260;
+            bmi.bmiHeader.biPlanes = 1; bmi.bmiHeader.biBitCount = 32; bmi.bmiHeader.biCompression = BI_RGB;
+            void *sbits = NULL; HDC ssdc = GetDC(NULL);
+            HBITMAP sbmp = CreateDIBSection(ssdc, &bmi, DIB_RGB_COLORS, &sbits, NULL, 0);
+            HDC smdc = CreateCompatibleDC(ssdc);
+            if (sbmp && sbits && smdc) {
+                SelectObject(smdc, sbmp);
+                pdf_engine_paint_single_page(e2, smdc, 0, 260, 260, &svp, 0, 0, 0, 1.0, THEME_LIGHT, NULL, 0, -1, NULL);
+                const uint8_t *px = (const uint8_t *)sbits;
+                const uint8_t *pl = px + ((py0 + 50) * 260 + (px0 + 10)) * 4;
+                const uint8_t *pr = px + ((py0 + 50) * 260 + (px0 + 190)) * 4;
+                const uint8_t *pcen = px + ((py0 + 150) * 260 + (px0 + 100)) * 4;
+                PdfEngineStats st_s = {0}; pdf_engine_get_stats(e2, &st_s);
+                shad_ok = (st_s.fallback_pages_rendered == 0 && !st_s.fallback_active &&
+                           pl[2] > 200 && pl[0] < 60 && pr[0] > 200 && pr[2] < 60 && pcen[2] > 200);
+                if (!shad_ok) st_log(h_out, "  [DIAG shad] off=(%d,%d) fb=%d act=%d pl=(%u,%u,%u) pr=(%u,%u,%u) pcen=(%u,%u,%u)\n",
+                    px0, py0, st_s.fallback_pages_rendered, (int)st_s.fallback_active,
+                    pl[2], pl[1], pl[0], pr[2], pr[1], pr[0], pcen[2], pcen[1], pcen[0]);
+            }
+            if (smdc) DeleteDC(smdc); if (sbmp) DeleteObject(sbmp);
+            ReleaseDC(NULL, ssdc); viewport_free(&svp);
+            pdf_engine_close(e2);
+        }
+        ST_CHECK(shad_ok, "native Type 2 axial & Type 3 radial shading render without fallback");
+
+        /* 3. Native ExtGState ca=0.5 & 8-bit grayscale Image /SMask (zero fallback) */
+        bool smask_ok = false;
+        if (create_alpha_smask_pdf(p_smask) && pdf_engine_open_ex(e2, p_smask, NULL, &pc, &pw, &ph, &npw, err, 256)) {
+            ViewportLayout svp; viewport_init(&svp, pc, pw, ph);
+            int px0 = 0, py0 = 0, ppw = 0, pph = 0;
+            pdf_engine_single_page_layout(&svp, 0, 260, 260, 1.0, 24.0, 0.0, 0.0, &px0, &py0, &ppw, &pph, NULL, NULL);
+            BITMAPINFO bmi; memset(&bmi, 0, sizeof(bmi));
+            bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+            bmi.bmiHeader.biWidth = 260; bmi.bmiHeader.biHeight = -260;
+            bmi.bmiHeader.biPlanes = 1; bmi.bmiHeader.biBitCount = 32; bmi.bmiHeader.biCompression = BI_RGB;
+            void *sbits = NULL; HDC ssdc = GetDC(NULL);
+            HBITMAP sbmp = CreateDIBSection(ssdc, &bmi, DIB_RGB_COLORS, &sbits, NULL, 0);
+            HDC smdc = CreateCompatibleDC(ssdc);
+            if (sbmp && sbits && smdc) {
+                SelectObject(smdc, sbmp);
+                pdf_engine_paint_single_page(e2, smdc, 0, 260, 260, &svp, 0, 0, 0, 1.0, THEME_LIGHT, NULL, 0, -1, NULL);
+                const uint8_t *px = (const uint8_t *)sbits;
+                const uint8_t *p_red = px + ((py0 + 50) * 260 + (px0 + 50)) * 4;
+                const uint8_t *p_tr = px + ((py0 + 150) * 260 + (px0 + 50)) * 4;
+                const uint8_t *p_bl = px + ((py0 + 150) * 260 + (px0 + 150)) * 4;
+                PdfEngineStats st_m = {0}; pdf_engine_get_stats(e2, &st_m);
+                smask_ok = (st_m.fallback_pages_rendered == 0 && !st_m.fallback_active &&
+                            p_red[2] > 235 && p_red[1] > 100 && p_red[1] < 160 &&
+                            p_tr[0] > 240 && p_tr[1] > 240 && p_tr[2] > 240 &&
+                            p_bl[0] > 235 && p_bl[2] < 20);
+                if (!smask_ok) st_log(h_out, "  [DIAG smask] off=(%d,%d) fb=%d act=%d red=(%u,%u,%u) tr=(%u,%u,%u) bl=(%u,%u,%u)\n",
+                    px0, py0, st_m.fallback_pages_rendered, (int)st_m.fallback_active,
+                    p_red[2], p_red[1], p_red[0], p_tr[2], p_tr[1], p_tr[0], p_bl[2], p_bl[1], p_bl[0]);
+            }
+            if (smdc) DeleteDC(smdc); if (sbmp) DeleteObject(sbmp);
+            ReleaseDC(NULL, ssdc); viewport_free(&svp);
+            pdf_engine_close(e2);
+        }
+        ST_CHECK(smask_ok, "native ExtGState ca=0.5 & 8-bit Image /SMask render without fallback");
+
+        /* 4. Complex ExtGState (/BM /Multiply) delegates cleanly to sandboxed fallback worker */
+        bool bm_ok = false;
+        if (create_blend_multiply_pdf(p_bm) && pdf_engine_open_ex(e2, p_bm, NULL, &pc, &pw, &ph, &npw, err, 256)) {
+            ViewportLayout svp; viewport_init(&svp, pc, pw, ph);
+            HDC ssdc = GetDC(NULL); HDC smdc = CreateCompatibleDC(ssdc);
+            HBITMAP sbmp = CreateCompatibleBitmap(ssdc, 200, 200); SelectObject(smdc, sbmp);
+            pdf_engine_paint_single_page(e2, smdc, 0, 200, 200, &svp, 0, 0, 0, 1.0, THEME_LIGHT, NULL, 0, -1, NULL);
+            PdfEngineStats st_bm = {0}; pdf_engine_get_stats(e2, &st_bm);
+            bm_ok = (st_bm.fallback_pages_rendered >= 1 && st_bm.fallback_low_integrity && st_bm.fallback_job_sandbox);
+            DeleteObject(sbmp); DeleteDC(smdc); ReleaseDC(NULL, ssdc); viewport_free(&svp);
+            pdf_engine_close(e2);
+            PdfEngineStats st_bmc = {0}; pdf_engine_get_stats(e2, &st_bmc);
+            bm_ok = bm_ok && !st_bmc.fallback_active;
+        }
+        ST_CHECK(bm_ok, "complex /BM /Multiply delegates to sandboxed fallback and closes cleanly");
+
+        /* 5. Corrupt Flate stream resilience (no crash/leak under ASAN) */
+        bool badz_ok = create_corrupt_stream_pdf(p_badz);
+        if (badz_ok && pdf_engine_open_ex(e2, p_badz, NULL, &pc, &pw, &ph, &npw, err, 256)) {
+            ViewportLayout svp; viewport_init(&svp, pc, pw, ph);
+            HDC ssdc = GetDC(NULL); HDC smdc = CreateCompatibleDC(ssdc);
+            HBITMAP sbmp = CreateCompatibleBitmap(ssdc, 200, 200); SelectObject(smdc, sbmp);
+            pdf_engine_paint_single_page(e2, smdc, 0, 200, 200, &svp, 0, 0, 0, 1.0, THEME_LIGHT, NULL, 0, -1, NULL);
+            DeleteObject(sbmp); DeleteDC(smdc); ReleaseDC(NULL, ssdc); viewport_free(&svp);
+            pdf_engine_close(e2);
+        }
+        ST_CHECK(badz_ok, "corrupt FlateDecode stream handled safely without crash");
+
+        /* 6. Multilingual Unicode /ToUnicode (Spanish + Greek + Cyrillic) */
+        bool uni_ok = false;
+        if (create_unicode_tounicode_pdf(p_uni) && pdf_engine_open_ex(e2, p_uni, NULL, &pc, &pw, &ph, &npw, err, 256)) {
+            SearchClient *sc2 = search_client_create(NULL);
+            search_client_start(sc2, e2, L"arbol", 0, false); search_client_wait(sc2);
+            int32_t m1 = search_client_match_count(sc2);
+            search_client_start(sc2, e2, L"\x03B1\x03B2\x03B3", 0, false); search_client_wait(sc2);
+            int32_t m2 = search_client_match_count(sc2);
+            search_client_start(sc2, e2, L"\x043C", 0, false); search_client_wait(sc2);
+            int32_t m3 = search_client_match_count(sc2);
+            search_client_destroy(sc2);
+            pdf_engine_close(e2);
+            uni_ok = (m1 == 1 && m2 == 1 && m3 == 1);
+        }
+        ST_CHECK(uni_ok, "multilingual Unicode /ToUnicode search (Spanish + Greek + Cyrillic)");
+
+        pdf_engine_destroy(e2);
+    }
 
     /* External URI allowlist & release URL safety checks */
     ST_CHECK(niro_is_safe_external_uri(L"https://example.com/doc") &&
