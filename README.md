@@ -2,7 +2,7 @@
 
 Lector de PDF nativo en **C puro (C17)** + **Win32 GDI** con motor híbrido zero-copy **`NiroCore`** (**0 bytes de MuPDF enlazados** en `niropdf.exe`, solo `zlib` + `FreeType slim` + `libjpeg`), worker aislado **`niro_fallback.exe`** (MuPDF 1.28.7 *stripped* en sandbox **Low Integrity + Job Object + ACG**) bajo demanda y plugin opcional **`niro_sig.dll`** (verificación de firmas PKCS#7/CMS vía Crypt32 nativo cargado dinámicamente solo cuando el PDF tiene `/Sig`). Diseñado a partir de la referencia de **`Elnigro1553/niropdf`** para lectura rápida y estudio.
 
-- **`niropdf.exe`:** **`1.56 MB`** (exactamente **7 DLLs nativas** de Windows, **cero MuPDF**, **cero Crypt32/WinHTTP/BCrypt estático**, CFG `C160` + CET).
+- **`niropdf.exe`:** **`1.57 MB`** (exactamente **7 DLLs nativas** de Windows, **cero MuPDF**, **cero Crypt32/WinHTTP/BCrypt estático**, CFG `C160` + CET).
 - **`niro_fallback.exe`:** **`4.23 MB`** (exactamente **2 DLLs nativas**: `KERNEL32`, `ADVAPI32`; proceso separado, **0 MB** en RAM en libros normales; se cierra tras **10 s de inactividad**, *timeout* RPC de 10 s y política **ACG**).
 - **`niro_sig.dll`:** **`104.5 KB`** (opcional, `KERNEL32` + `CRYPT32`, cargado con `LoadLibraryW` solo bajo demanda).
 - **Paquete portable (`NiroPdf-Native-win-x64.zip`):** **`3.31 MB`** — incluye `niropdf.exe`, `niro_fallback.exe`, `niro_sig.dll`, `perrolibro.ico`, `README.md`, `LICENSE` y `THIRD_PARTY_NOTICES.md`.
@@ -34,7 +34,7 @@ Lector de PDF nativo en **C puro (C17)** + **Win32 GDI** con motor híbrido zero
 
 ### Firmas digitales, seguridad y auto-actualización
 - **Verificación multi-firma (`niro_sig.dll`):** recorre `/AcroForm /Fields` y `/Kids` anidados (hasta 16 firmas, profundidad 4), calcula la longitud exacta ASN.1 DER (`0x30` SEQUENCE), muestra firmante, estado, `Reason`, `Location` y fecha `M` vía `CryptVerifyDetachedMessageSignature`. Probado en `--selftest` con un certificado autofirmado PKCS#7/CMS real y alteración de 1 byte en la región firmada.
-- **Auto-actualización con SHA-256 (`src/app/updater.c`):** consulta `Elnigro1553/niropdf/releases/latest`, descarga el instalador Setup o ZIP portable junto con **`SHA256SUMS.txt`** usando `winhttp.dll` dinámico (lista blanca estricta de redirecciones HTTPS: `api.github.com`, `github.com`, `objects.githubusercontent.com`, `release-assets.githubusercontent.com`), verifica el hash SHA-256 con `bcrypt.dll` dinámico, extrae vía `tar.exe` y aplica actualización silenciosa (Inno Setup con `CloseApplications=yes` / `RestartApplications=yes` o intercambio `apply_update.cmd` en modo portable).
+- **Auto-actualización blindada con SHA-256 (`src/app/updater.c`):** consulta `Elnigro1553/niropdf/releases/latest`, descarga en *streaming* a disco (`pkg.zip`, progreso `%`, cancelación con `Esc`, bloqueo de doble clic) junto con **`SHA256SUMS.txt`** usando `winhttp.dll` dinámico (lista blanca estricta de redirecciones HTTPS: `api.github.com`, `github.com`, `objects.githubusercontent.com`, `release-assets.githubusercontent.com`), verifica el hash SHA-256 con `bcrypt.dll` dinámico al vuelo, comprueba permisos de escritura en modo portable, extrae vía `tar.exe`, aplica upgrade silencioso (Inno Setup con `CloseApplications=yes` / `RestartApplications=yes`) o swap atómico `*.new`/`*.bak` con `FlushFileBuffers`, verificación de tamaño, reintentos de `move /Y` y *rollback* (con **`niropdf.exe` al final como *commit point***), además de recuperación automática al arrancar y chequeo dinámico de `VS_VERSION_INFO` (`version.dll`) para detectar y reparar binarios acompañantes faltantes o desfasados.
 - **Mitigaciones en arranque y sandbox:** `ProcessImageLoadPolicy` (`NoRemoteImages`, `NoLowMandatoryLabelImages`, `PreferSystem32Images`), `ProcessStrictHandleCheckPolicy`, **Low Integrity (`S-1-16-4096`) + Job Object + ACG + timeout RPC 10 s** en `niro_fallback.exe`, y mitigaciones MSVC (`/GS`, `/guard:cf`, `/DYNAMICBASE`, `/NXCOMPAT`, `/HIGHENTROPYVA`, `/CETCOMPAT`).
 - **Sistema y compatibilidad:** CRT estático (`/MT`, `/LTCG`, `/OPT:REF`, `/OPT:ICF`, `/utf-8`), `VS_VERSION_INFO` (`4.0.0.0`), pestañas múltiples hibernables (`open_tabs.json`), instancia única (`WM_COPYDATA`), impresión nativa (`Ctrl+P`, bandas limitadas a 300 DPI), PDFs cifrados con contraseña, detección `/XFA`, ES/EN (`Ctrl+Shift+L`) y asociación `.pdf` en `HKCU`.
 
@@ -87,7 +87,7 @@ src/
 
 | Métrica | NiroPDF WPF (`v1.0.3`) | Native C `v2.1.1` (MuPDF) | **Native C `v4.0.0` (`NiroCore v2.5`)** |
 | :--- | :---: | :---: | :---: |
-| **Tamaño del `.exe` principal** | ~8 MB (+ .NET 10) | 4.73 MB | **1.56 MB** (+ `niro_fallback.exe` 4.23 MB + `niro_sig.dll` 104.5 KB) |
+| **Tamaño del `.exe` principal** | ~8 MB (+ .NET 10) | 4.73 MB | **1.57 MB** (+ `niro_fallback.exe` 4.23 MB + `niro_sig.dll` 104.5 KB) |
 | **Apertura (4,266 págs.)** | — | 83.01 ms | **35.37 ms** |
 | **Carga de Índice (2,570 nodos)** | — | 83.06 ms | **5.91 ms** (**14.1× más rápido**) |
 | **Tabla XRef compacta** | — | — | **176.0 KB** (22,602 entradas × 8 B) |
@@ -125,7 +125,7 @@ powershell -ExecutionPolicy Bypass -File scripts/package_portable.ps1
 powershell -ExecutionPolicy Bypass -File scripts/check_gates.ps1 -BinDir build
 ```
 
-> **Suite de pruebas:** **74/74 `[PASS]`** tanto bajo **AddressSanitizer** como en **Release**, incluyendo **112 PDFs malformados/mutados** de fuzzing determinista, firma PKCS#7/CMS real autofirmada en `/Kids` anidado, fuzzing del auto-updater (`SHA-256` / hosts / JSON), round-trip de notas JSON y pixel-diff contra `niro_fallback.exe`.
+> **Suite de pruebas:** **76/76 `[PASS]`** tanto bajo **AddressSanitizer** como en **Release**, incluyendo **112 PDFs malformados/mutados** de fuzzing determinista, firma PKCS#7/CMS real autofirmada en `/Kids` anidado, fuzzing del auto-updater (`SHA-256` / hosts / JSON), recuperación ante corte de energía (`*.new`/`*.bak`), verificación `VS_VERSION_INFO` de acompañantes, round-trip de notas JSON y pixel-diff contra `niro_fallback.exe`.
 
 > **Nota sobre Windows SmartScreen:** Al no contar con certificado comercial de firma de código, Windows puede mostrar un aviso de *editor desconocido* al ejecutar el binario. Puedes hacer clic derecho en el archivo → *Propiedades* → **Desbloquear**, o pulsar *Más información → Ejecutar de todas formas*.
 

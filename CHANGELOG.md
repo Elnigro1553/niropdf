@@ -23,7 +23,13 @@ Todos los cambios relevantes de **NiroPDF Native C** (basado en la referencia de
 - Comando **`--compare-fallback <pdf> <pag>`** (`bench_cli.c`) con verificación automática de MAE y % píxeles con delta > 24 en `--selftest` (p.1 de `83800_spa_merged.pdf`: `MAE = 0.098/255`, `diff>24 = 0.13%`).
 - División limpia de `src/ui/app/app_window.c` (de 1,372 → 757 líneas) extrayendo ratón/rueda/teclado a **`src/ui/app/app_input.c`**.
 - **Corpus determinista de fuzzing ampliado a 112 PDFs** (36 ataques manuales incluyendo LZW, CCITT G4, ImageMask, ciclos `/Sig /Kids`, Form BBox invertido, `SC`/`SCN`, glifo gigante + 76 mutaciones deterministas) y fuzzing del auto-updater (`JSON`/`hosts`/`SHA-256`).
-- **74/74 `[PASS]`** en ASAN y Release; `niropdf.exe` **1.56 MB** (7 DLLs), `niro_fallback.exe` **4.23 MB** (2 DLLs), `niro_sig.dll` **104.5 KB** (2 DLLs).
+- **76/76 `[PASS]`** en ASAN y Release; `niropdf.exe` **1.57 MB** (7 DLLs), `niro_fallback.exe` **4.23 MB** (2 DLLs), `niro_sig.dll` **104.5 KB** (2 DLLs).
+
+### Blindaje final del auto-updater (`v4.0.0`)
+- **Swap atómico y recuperación ante apagón (`src/app/updater.c`):** `FlushFileBuffers` en `pkg.zip` y `apply_update.cmd`, staging `*.new` con verificación de tamaño (`%%~zA`), respaldo `*.bak`, reintentos de `move /Y` (5×1 s), `:rollback` automático, `chcp 65001` y limpieza/restauración en arranque (`updater_recover_leftovers_in_dir`).
+- **`niropdf.exe` como *commit point* final** en `apply_update.cmd` e `installer/NiroPdfNative.iss` (`niro_sig.dll` → `niro_fallback.exe` → `niropdf.exe`), más chequeo dinámico de `VS_VERSION_INFO` vía `version.dll` (`updater_is_install_complete_in_dir`) para detectar y reparar instalaciones mixtas o incompletas.
+- **Descarga en *streaming* a disco** (64 KB por bloque + SHA-256 incremental con `bcrypt.dll`), progreso `%` en la barra de estado, cancelación con `Esc`, bloqueo `applying_update` y verificación previa de permisos de escritura en modo portable. Todos los enlaces apuntan a `Elnigro1553/niropdf`.
+- Metadatos `VS_VERSION_INFO` de `niro_sig.rc` alineados con `app.rc` y `fallback.rc` (`NiroPDF` / `NiroPDF Native C` / `4.0.0`).
 
 ### Fase 4.1 — Desacoplamiento modular y lexer compartido
 - División limpia de los 7 archivos monolíticos en módulos pequeños por dominio (`core/pdf/`, `core/render/`, `core/engine/`, `ui/sidebar/`, `ui/app/`, `app/storage/`, `app/tests/`).

@@ -14,13 +14,13 @@ BEGIN
     BEGIN
         BLOCK "040904b0"
         BEGIN
-            VALUE "CompanyName",      "NiroPDF Contributors\0"
+            VALUE "CompanyName",      "NiroPDF\0"
             VALUE "FileDescription",  "NiroPDF Optional Signature Verifier Plugin\0"
             VALUE "FileVersion",      NIRO_VER_FILE_A "\0"
             VALUE "InternalName",     "niro_sig.dll\0"
             VALUE "OriginalFilename", "niro_sig.dll\0"
-            VALUE "ProductName",      "NiroPDF\0"
-            VALUE "ProductVersion",   NIRO_VER_FILE_A "\0"
+            VALUE "ProductName",      "NiroPDF Native C\0"
+            VALUE "ProductVersion",   NIRO_VERSION_STR_A "\0"
         END
     END
     BLOCK "VarFileInfo"

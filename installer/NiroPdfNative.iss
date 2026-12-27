@@ -1,5 +1,5 @@
 ; Instalador oficial de NiroPDF para Windows (x64)
-; Sin requisito de .NET ni VC++ Redistributable — Arquitectura híbrida portable (niropdf.exe ~1.4 MB + niro_fallback.exe ~4.2 MB)
+; Sin requisito de .NET ni VC++ Redistributable — Arquitectura híbrida portable (niropdf.exe ~1.57 MB + niro_fallback.exe ~4.23 MB + niro_sig.dll ~104 KB)
 ; Reemplaza limpiamente la versión anterior de NiroPDF (C# / .NET)
 #define MyAppName "NiroPDF"
 #define MyAppVersion "4.0.0"
