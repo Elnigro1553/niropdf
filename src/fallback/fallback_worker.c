@@ -47,6 +47,11 @@ static void apply_worker_mitigations(void) {
     hnd_pol.RaiseExceptionOnInvalidHandleReference = 1;
     hnd_pol.HandleExceptionsPermanentlyEnabled = 1;
     pSetMit(ProcessStrictHandleCheckPolicy, &hnd_pol, sizeof(hnd_pol));
+
+    PROCESS_MITIGATION_DYNAMIC_CODE_POLICY acg_pol;
+    memset(&acg_pol, 0, sizeof(acg_pol));
+    acg_pol.ProhibitDynamicCode = 1;
+    pSetMit(ProcessDynamicCodePolicy, &acg_pol, sizeof(acg_pol));
 }
 
 static bool read_all(HANDLE h, void *buf, size_t len) {
@@ -505,7 +510,8 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE hPrev, LPWSTR lpCmd, int nShow) {
             bool auto_crop = ((req.b >> 16) & 1) != 0;
             int by = req.c;
             size_t need = (size_t)vw * (size_t)bh * 4;
-            if (vw > 0 && bh > 0 && map_shm(&w, req.handle_val, need) && ensure_dl(&w, req.page_index, auto_crop)) {
+            if (vw > 0 && bh > 0 && vw <= 16384 && bh <= 16384 && (uint64_t)vw * (uint64_t)bh * 4u <= (128u * 1024u * 1024u) &&
+                map_shm(&w, req.handle_val, need) && ensure_dl(&w, req.page_index, auto_crop)) {
                 fz_rect bounds = auto_crop ? w.dl_eff_bounds : w.dl_raw_bounds;
                 fz_matrix ctm = compute_page_matrix(bounds, rot, (double)req.f0, req.f1, (float)(-by));
                 fz_irect bbox = { 0, 0, vw, bh };

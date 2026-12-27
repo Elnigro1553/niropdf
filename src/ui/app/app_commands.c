@@ -729,6 +729,13 @@ void app_switch_to_tab(AppState *app, int32_t new_idx) {
     app_update_scrollbars(app);
     app_sync_page_box_and_title(app);
     app_update_controls_state(app);
+    if (pdf_engine_has_xfa(app->engine)) {
+        wcscpy_s(app->status_override, 256, i18n_tr(STR_STATUS_XFA_DETECTED));
+    } else if (pdf_engine_has_sig(app->engine)) {
+        wcscpy_s(app->status_override, 256, i18n_tr(STR_STATUS_SIG_DETECTED));
+    } else {
+        app->status_override[0] = L'\0';
+    }
     app_save_current_history(app);
     app_save_open_tabs_session(app);
     InvalidateRect(app->hwnd, NULL, FALSE);

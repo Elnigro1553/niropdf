@@ -38,7 +38,7 @@ New-Item -ItemType Directory -Path $objDir -Force | Out-Null
 Remove-Item "$objDir\*.obj" -Force -ErrorAction SilentlyContinue
 
 $cFiles = Get-ChildItem $srcDir -Recurse -Filter "*.c" |
-    Where-Object { $_.Name -ne "fallback_worker.c" } |
+    Where-Object { $_.Name -ne "fallback_worker.c" -and $_.Name -ne "niro_sig.c" } |
     Sort-Object FullName | ForEach-Object { "`"$($_.FullName)`"" }
 
 $rspPath = Join-Path $buildDir "asan.rsp"
@@ -53,6 +53,7 @@ $lines = @(
     "/I`"$srcDir\core\render`"",
     "/I`"$srcDir\core\engine`"",
     "/I`"$srcDir\fallback`"",
+    "/I`"$srcDir\plugins\sig`"",
     "/I`"$srcDir\ui`"",
     "/I`"$srcDir\ui\sidebar`"",
     "/I`"$srcDir\ui\app`"",
@@ -107,6 +108,10 @@ if ($LASTEXITCODE -ne 0) {
     throw "ASAN build failed (exit $LASTEXITCODE)"
 }
 
+$sigDllSrc = Join-Path $buildDir "niro_sig.dll"
+$sigDllDst = Join-Path $buildDir "niro_sig_asan_copy.dll"
+if (Test-Path $sigDllSrc) { Copy-Item $sigDllSrc $sigDllDst -Force }
+# ASAN exe sits in build\, so it automatically loads build\niro_sig.dll during dynamic test
 Write-Host "=== Running ASAN --selftest ==="
 $asanOut = Join-Path $buildDir "asan_selftest.txt"
 $asanRunBat = Join-Path $buildDir "run_asan.bat"
@@ -142,6 +147,6 @@ if (Test-Path $relExe) {
 }
 
 # Clean ASAN temporary artifacts
-Remove-Item $asanExe, $objDir, $rspPath, $linkRsp, $batPath, $asanRunBat, $resFile -Recurse -Force -ErrorAction SilentlyContinue
+Remove-Item $sigDllDst, $asanExe, $objDir, $rspPath, $linkRsp, $batPath, $asanRunBat, $resFile -Recurse -Force -ErrorAction SilentlyContinue
 Remove-Item (Join-Path $buildDir "niropdf_asan.ilk"), (Join-Path $buildDir "niropdf_asan.pdb") -Force -ErrorAction SilentlyContinue
 Write-Host "=== ALL SELF-TESTS PASSED (ASAN + RELEASE) ==="

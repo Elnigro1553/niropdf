@@ -2,6 +2,32 @@
 
 Todos los cambios relevantes de **NiroPDF Native C** (basado en la referencia de diseño de `Elnigro1553/niropdf`).
 
+## [4.0.0-exp] — 2026-12-27 (rama `exp/v4` en `nonnezzz/niropdf`)
+
+### Fase 4.1 — Desacoplamiento modular y lexer compartido
+- División limpia de los 7 archivos monolíticos en módulos pequeños por dominio (`core/pdf/`, `core/render/`, `core/engine/`, `ui/sidebar/`, `ui/app/`, `app/storage/`, `app/tests/`).
+- Lexer zero-copy compartido `src/core/pdf/pdf_cs_lexer.h` entre `niro_search.c` y `render_interp.c`; helper unificado `build_snippet_generic` en `search_ipc.c`.
+
+### Fase 4.2 — Motor `NiroRender v2`
+- **Paths y scanlines dinámicos** sobre `ft_heap` (sin topes de 4096 vértices / 512 subpaths / 256 cruces; liberados al terminar la página → 0 MB extra en reposo).
+- **Máscara real de recorte (`W` / `W*`)** no rectangular bajo demanda (1 byte/px, *fast path* rectangular sin reserva de memoria).
+- **Estilo de trazos** (`d` guiones, `J`/`j`/`M`), espacios de color **`Indexed` / `ICCBased` / `Separation`**, **imágenes inline (`BI`/`ID`/`EI`)**, herencia real de `/Resources` (`nr_merge_res`) en `Form` XObjects y `/AP /N`.
+- **Modo Oscuro inteligente:** protege fotos a color (`DCTDecode` / RGB ≥ 64×64 px) para no invertirlas a negativo (0 bytes extra en RAM).
+
+### Fase 4.3 — Plataforma de estudio v4
+- **Pestaña `Notas`** en el panel lateral (`sidebar_notes.c`): lista virtualizada con 4 colores (`yellow`/`green`/`blue`/`pink`), edición, borrado individual, salto con clic y **Exportar a Markdown (`.md`)** (0 bytes cuando `note_count == 0`).
+- **Tooltip al pasar el cursor** sobre resaltados de estudio en la página.
+- **Búsqueda v2:** modo **Palabra completa (`W`)** en la barra flotante y resumen de coincidencias/páginas en `Resultados`.
+- **Etiquetas reales `/PageLabels`** (romano, decimal con prefijo, alfabético) en barra de estado y título.
+- **Captura de región (`Ctrl+Shift+S`):** arrastra un rectángulo para copiarlo como bitmap (`CF_DIB`) al portapapeles.
+
+### Fase 4.4 — Plugin opcional `niro_sig.dll`, `/XFA`, IPC v2, Fuzzing y Gates CI
+- **Plugin aislado `niro_sig.dll`** (Crypt32 nativo, cargado dinámicamente con `LoadLibraryW` **solo** cuando el PDF tiene `/Sig` + `/ByteRange`; `niropdf.exe` conserva exactamente **7 DLLs estáticas**).
+- **Detección `/XFA`** en el catálogo con aviso no intrusivo de vista estática (0 bytes extra).
+- **IPC endurecido v2:** *timeout* RPC de **10 s** con terminación del Job Object si el worker se cuelga, validación estricta de dimensiones y **ACG (`ProcessDynamicCodePolicy`)** en `niro_fallback.exe`.
+- **Corpus determinista de fuzzing** (`src/app/tests/selftest_fuzz.c`): 54 PDFs malformados/mutados bajo **ASAN + Release**.
+- **Presupuestos automáticos en CI (`scripts/check_gates.ps1`):** valida tamaño ≤ 1.65 MB, exactamente 7 DLLs en `niropdf.exe`, 2 DLLs en `niro_fallback.exe`, presencia de `niro_sig.dll` y techos de RAM.
+
 ## [3.0.0] — 2026-12-27 (rama local `exp/nirocore-level5`)
 
 ### Estructuración, metadatos y empaquetado

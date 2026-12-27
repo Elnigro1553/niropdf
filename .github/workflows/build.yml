@@ -57,6 +57,7 @@ jobs:
           $p = Start-Process -FilePath ".\build\niropdf.exe" -ArgumentList @("--bench", "bench\biblia_4096.pdf", "jesus", "bench\ci_smoke.txt") -Wait -PassThru
           if ($p.ExitCode -ne 0) { throw "Smoke benchmark failed (exit $($p.ExitCode))" }
           Get-Content bench\ci_smoke.txt
+          powershell -ExecutionPolicy Bypass -File scripts/check_gates.ps1 -BinDir build -BenchLog bench\ci_smoke.txt
 
       - name: Build Inno Setup installer
         run: |

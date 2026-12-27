@@ -64,6 +64,7 @@ Type: files; Name: "{app}\LectorPdf.pdb"
 [Files]
 Source: "{#MyExePath}"; DestDir: "{app}"; DestName: "{#MyAppExeName}"; Flags: ignoreversion
 Source: "{#MyFallbackExePath}"; DestDir: "{app}"; DestName: "niro_fallback.exe"; Flags: ignoreversion
+Source: "..\build\niro_sig.dll"; DestDir: "{app}"; DestName: "niro_sig.dll"; Flags: ignoreversion skipifsourcedoesntexist
 Source: "..\assets\perrolibro.ico"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\LICENSE"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\THIRD_PARTY_NOTICES.md"; DestDir: "{app}"; Flags: ignoreversion

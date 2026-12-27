@@ -53,7 +53,7 @@ Remove-Item "$fbObjDir\*.obj" -Force -ErrorAction SilentlyContinue
 
 # 1. Main executable: niropdf.exe (NiroCore zero-copy + FreeType slim + libjpeg + zlib — ZERO MuPDF!)
 $mainCFiles = Get-ChildItem $srcDir -Recurse -Filter "*.c" |
-    Where-Object { $_.Name -ne "fallback_worker.c" } |
+    Where-Object { $_.Name -ne "fallback_worker.c" -and $_.Name -ne "niro_sig.c" } |
     Sort-Object FullName | ForEach-Object { "`"$($_.FullName)`"" }
 
 $rspPath = Join-Path $buildDir "app.rsp"
@@ -68,6 +68,7 @@ $lines = @(
     "/I`"$srcDir\core\render`"",
     "/I`"$srcDir\core\engine`"",
     "/I`"$srcDir\fallback`"",
+    "/I`"$srcDir\plugins\sig`"",
     "/I`"$srcDir\ui`"",
     "/I`"$srcDir\ui\sidebar`"",
     "/I`"$srcDir\ui\app`"",
@@ -137,6 +138,12 @@ $fbLinkLines = @(
 )
 [System.IO.File]::WriteAllLines($fbLinkRsp, $fbLinkLines, [System.Text.Encoding]::ASCII)
 
+$sigDll = Join-Path $outDir "niro_sig.dll"
+$sigObj = Join-Path $buildDir "niro_sig.obj"
+$sigRes = Join-Path $buildDir "niro_sig.res"
+$sigRc  = Join-Path $srcDir "plugins\sig\niro_sig.rc"
+$sigSrc = Join-Path $srcDir "plugins\sig\niro_sig.c"
+
 $batPath = Join-Path $buildDir "build_app.bat"
 $bat = @"
 @echo off
@@ -145,6 +152,8 @@ if errorlevel 1 exit /b 1
 rc.exe /nologo /fo "$resFile" "$rcFile"
 if errorlevel 1 exit /b 1
 rc.exe /nologo /I"$srcDir" /fo "$fbResFile" "$fbRcFile"
+if errorlevel 1 exit /b 1
+rc.exe /nologo /I"$srcDir" /fo "$sigRes" "$sigRc"
 if errorlevel 1 exit /b 1
 echo === Compiling niropdf.exe (NiroCore, ZERO MuPDF) ===
 cl.exe @"$rspPath"
@@ -156,6 +165,11 @@ cl.exe @"$fbRsp"
 if errorlevel 1 exit /b 1
 link.exe @"$fbLinkRsp"
 if errorlevel 1 exit /b 1
+echo === Compiling niro_sig.dll (optional Crypt32 signature plugin) ===
+cl.exe /nologo /TC /std:c17 /utf-8 /W4 /wd4996 /MT /O2 /Oi /Gy /GL /GS /guard:cf /DNDEBUG /DWIN64 /DUNICODE /D_UNICODE /I"$srcDir\plugins\sig" /Fo"$sigObj" /c "$sigSrc"
+if errorlevel 1 exit /b 1
+link.exe /nologo /DLL /LTCG /OPT:REF /OPT:ICF /GUARD:CF /DYNAMICBASE /NXCOMPAT /HIGHENTROPYVA /CETCOMPAT /OUT:"$sigDll" "$sigObj" "$sigRes" kernel32.lib crypt32.lib
+if errorlevel 1 exit /b 1
 echo === DEPENDENTS (niropdf.exe) ===
 dumpbin.exe /nologo /dependents "$outExe"
 echo === HARDENING (niropdf.exe) ===
@@ -164,6 +178,8 @@ echo === DEPENDENTS (niro_fallback.exe) ===
 dumpbin.exe /nologo /dependents "$fbExe"
 echo === HARDENING (niro_fallback.exe) ===
 dumpbin.exe /nologo /headers "$fbExe" | findstr /I "DLL characteristics Guard"
+echo === DEPENDENTS (niro_sig.dll) ===
+dumpbin.exe /nologo /dependents "$sigDll"
 "@
 [System.IO.File]::WriteAllText($batPath, $bat, [System.Text.Encoding]::ASCII)
 
@@ -174,4 +190,5 @@ if ($LASTEXITCODE -ne 0) {
 
 $exeMb = [Math]::Round((Get-Item $outExe).Length / 1MB, 2)
 $fbMb  = [Math]::Round((Get-Item $fbExe).Length / 1MB, 2)
-Write-Host "=== BUILT $outExe ($exeMb MB) + $fbExe ($fbMb MB) ==="
+$sigKb = [Math]::Round((Get-Item $sigDll).Length / 1KB, 1)
+Write-Host "=== BUILT $outExe ($exeMb MB) + $fbExe ($fbMb MB) + $sigDll ($sigKb KB) ==="

@@ -57,6 +57,7 @@
 #define IDM_NOTE_CLEAR_PAGE 2014
 #define IDM_REVEAL_FILE     2015
 #define IDM_SNAPSHOT        2016
+#define IDM_VERIFY_SIG      2017
 #define IDM_AP_OPEN_BASE    2100
 #define IDM_AP_DEL_BASE     2200
 #define IDM_SESS_START_BASE 2300

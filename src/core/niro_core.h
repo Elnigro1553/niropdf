@@ -72,6 +72,9 @@ void niro_core_close(NiroCoreDoc *doc);
 void niro_core_trim_caches(NiroCoreDoc *doc);
 
 bool niro_core_is_encrypted(const NiroCoreDoc *doc);
+bool niro_core_has_xfa(const NiroCoreDoc *doc);
+bool niro_core_has_sig(const NiroCoreDoc *doc);
+bool niro_core_get_first_sig(const NiroCoreDoc *doc, int64_t out_br[4], NiroBuf *out_der);
 const wchar_t *niro_core_path(const NiroCoreDoc *doc);
 uint64_t niro_core_file_size(const NiroCoreDoc *doc);
 uint32_t niro_core_xref_count(const NiroCoreDoc *doc);

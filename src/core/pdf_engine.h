@@ -186,10 +186,13 @@ HBITMAP pdf_engine_render_thumbnail(
     int *out_w,
     int *out_h);
 
-/* Outline (bookmarks) & /PageLabels */
+/* Outline (bookmarks), /PageLabels, /XFA & optional /Sig plugin */
 PdfOutlineNode *pdf_engine_load_outline(PdfEngineState *eng);
 void pdf_engine_free_outline(PdfOutlineNode *root);
 bool pdf_engine_format_page_label(PdfEngineState *eng, int32_t page_index, wchar_t *out, size_t cap);
+bool pdf_engine_has_xfa(const PdfEngineState *eng);
+bool pdf_engine_has_sig(const PdfEngineState *eng);
+bool pdf_engine_verify_first_sig(const PdfEngineState *eng, int32_t *out_status, wchar_t *out_summary, size_t cap);
 
 /* Coordinate conversion helper (screen-relative viewport px -> PDF page coords) */
 bool pdf_engine_viewport_to_page_pt(

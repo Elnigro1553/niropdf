@@ -850,6 +850,14 @@ static LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM l
                 case IDM_NOTE_CLEAR_PAGE:app_clear_notes_on_current_page(app); break;
                 case IDM_REVEAL_FILE:    app_reveal_active_file_in_explorer(app); break;
                 case IDM_SNAPSHOT:       app_toggle_snapshot_mode(app); break;
+                case IDM_VERIFY_SIG: {
+                    int32_t sst = -1;
+                    wchar_t sig_msg[320] = {0};
+                    pdf_engine_verify_first_sig(app->engine, &sst, sig_msg, 320);
+                    MessageBoxW(hwnd, sig_msg[0] ? sig_msg : L"No se pudo verificar la firma.", NIRO_APP_NAME,
+                                MB_OK | (sst == 0 ? MB_ICONINFORMATION : MB_ICONWARNING));
+                    break;
+                }
                 case IDM_PRINT:          app_do_print_active(app); break;
                 case IDM_AP_MARK:        app_mark_current_page_as_appendix(app); break;
                 case IDM_SESS_NEW:       app_create_new_session(app, true); break;

@@ -774,6 +774,9 @@ void app_show_page_context_menu(AppState *app, int screen_x, int screen_y) {
     AppendMenuW(menu, MF_STRING, IDM_PRINT, i18n_tr(STR_CTX_PRINT));
     AppendMenuW(menu, MF_STRING, IDM_SNAPSHOT, i18n_tr(STR_CTX_SNAPSHOT));
     AppendMenuW(menu, MF_STRING, IDM_REVEAL_FILE, i18n_tr(STR_CTX_REVEAL_FILE));
+    if (pdf_engine_has_sig(app->engine)) {
+        AppendMenuW(menu, MF_STRING, IDM_VERIFY_SIG, i18n_tr(STR_CTX_VERIFY_SIG));
+    }
     AppendMenuW(menu, MF_SEPARATOR, 0, NULL);
     wchar_t mark_lbl[128];
     swprintf(mark_lbl, 128, i18n_tr(STR_CTX_AP_MARK_FMT), app->current_page + 1);

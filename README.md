@@ -1,10 +1,11 @@
-# NiroPDF Native C (v3.0.0 — Motor híbrido `NiroCore`)
+# NiroPDF Native C (`v3.0.0` / rama `exp/v4` — `NiroCore v2`)
 
-Lector de PDF nativo en **C puro (C17)** + **Win32 GDI** con motor híbrido zero-copy **`NiroCore`** (**0 bytes de MuPDF enlazados** en `niropdf.exe`, solo `zlib` + `FreeType slim` + `libjpeg`) y worker aislado **`niro_fallback.exe`** (MuPDF 1.28.7 *stripped* en sandbox **Low Integrity + Job Object** bajo demanda únicamente para PDFs cifrados, dañados o páginas complejas como `JPXDecode`). Diseñado a partir de la referencia de **`Elnigro1553/niropdf`** para lectura rápida y estudio.
+Lector de PDF nativo en **C puro (C17)** + **Win32 GDI** con motor híbrido zero-copy **`NiroCore`** (**0 bytes de MuPDF enlazados** en `niropdf.exe`, solo `zlib` + `FreeType slim` + `libjpeg`), worker aislado **`niro_fallback.exe`** (MuPDF 1.28.7 *stripped* en sandbox **Low Integrity + Job Object + ACG**) bajo demanda y plugin opcional **`niro_sig.dll`** (verificación de firmas PKCS#7/CMS vía Crypt32 nativo cargado dinámicamente solo cuando el PDF tiene `/Sig`). Diseñado a partir de la referencia de **`Elnigro1553/niropdf`** para lectura rápida y estudio.
 
-- **`niropdf.exe`:** **`1.43 MB`** (7 DLLs nativas de Windows, **cero MuPDF**).
-- **`niro_fallback.exe`:** **`4.23 MB`** (proceso separado, **0 MB** en RAM en libros normales; se cierra tras **10 s de inactividad** o al cerrar el documento).
-- **Paquete portable (`NiroPdf-Native-win-x64.zip`):** **`3.20 MB`** (incluye `niropdf.exe`, `niro_fallback.exe`, `perrolibro.ico`, `README.md`, `LICENSE` y `THIRD_PARTY_NOTICES.md`).
+- **`niropdf.exe`:** **`1.49 MB`** (7 DLLs nativas de Windows, **cero MuPDF**, **cero Crypt32 estático**).
+- **`niro_fallback.exe`:** **`4.23 MB`** (proceso separado, **0 MB** en RAM en libros normales; se cierra tras **10 s de inactividad**, *timeout* RPC de 10 s y política **ACG**).
+- **`niro_sig.dll`:** **`104.5 KB`** (opcional, cargado con `LoadLibraryW` solo bajo demanda).
+- **Paquete portable (`NiroPdf-Native-win-x64.zip`):** incluye `niropdf.exe`, `niro_fallback.exe`, `niro_sig.dll`, `perrolibro.ico`, `README.md`, `LICENSE` y `THIRD_PARTY_NOTICES.md`.
 
 ## Características principales
 
@@ -33,6 +34,12 @@ Lector de PDF nativo en **C puro (C17)** + **Win32 GDI** con motor híbrido zero
 - **Seguridad y robustez (0 MB extra):** mitigaciones en arranque (`ProcessImageLoadPolicy` con `NoRemoteImages`, `NoLowMandatoryLabelImages` y `PreferSystem32Images`; `ProcessStrictHandleCheckPolicy`), confirmación y lista blanca estricta para enlaces externos (`http`/`https`/`mailto`), escrituras JSON atómicas (`*.tmp` + `MoveFileExW`), parser consciente de comillas y escapes, y mitigaciones MSVC (`/GS`, `/guard:cf`, `/DYNAMICBASE`, `/NXCOMPAT`, `/HIGHENTROPYVA`, `/CETCOMPAT`).
 - **Instancia única (`WM_COPYDATA`)**, **impresión nativa (`Ctrl+P`, bandas limitadas a 300 DPI)**, **PDFs cifrados con contraseña**, **fallback de fuentes Windows por script Unicode**, **interfaz bilingüe ES / EN (`Ctrl+Shift+L` o botón en Inicio)** y **asociación `.pdf` en `HKCU`** (sin requerir administrador).
 
+### Novedades de `exp/v4` (`NiroCore v2`)
+- **Arquitectura desacoplada (`src/core/pdf/`, `core/render/`, `core/engine/`, `ui/sidebar/`, `ui/app/`, `app/storage/`, `app/tests/`):** 7 archivos monolíticos divididos en módulos pequeños con lexer compartido `pdf_cs_lexer.h`.
+- **`NiroRender v2`:** paths y scanlines dinámicos sobre `ft_heap`, máscara real de recorte no rectangular (`W`/`W*`), trazos guionados (`d`, `J`/`j`/`M`), espacios `Indexed`/`ICCBased`/`Separation`, imágenes inline (`BI`/`ID`/`EI`), herencia de `/Resources` en `Form` XObjects y **Modo Oscuro inteligente** (no invierte fotos RGB ≥ 64×64 ni JPEG).
+- **Estudio v4:** pestaña **`Notas`** en el panel lateral (4 colores, edición, borrado individual y **exportación a `.md`**), *tooltip* al pasar el cursor sobre resaltados, búsqueda por **palabra completa (`W`)**, resumen de hits/páginas en `Resultados`, etiquetas **`/PageLabels`** (`i`, `ii`, `A-3`) y **captura de región (`Ctrl+Shift+S`)** al portapapeles.
+- **Seguridad y calidad v4:** plugin aislado **`niro_sig.dll`**, detección de formularios **`/XFA`**, *timeout* RPC de 10 s y **ACG** en `niro_fallback.exe`, **54 PDFs de fuzzing determinista** bajo ASAN y gates automáticos en **`scripts/check_gates.ps1`**.
+
 ## Atajos de teclado
 
 | Atajo | Acción |
@@ -42,6 +49,7 @@ Lector de PDF nativo en **C puro (C17)** + **Win32 GDI** con motor híbrido zero
 | `Ctrl+F` / `F3` / `Shift+F3` | Buscar / Siguiente / Anterior coincidencia |
 | `Ctrl+G` | Ir a página |
 | `Ctrl+H` | Resaltar selección / añadir nota (`notes.json`) |
+| `Ctrl+Shift+S` | Capturar región al portapapeles (`CF_DIB`) |
 | `Ctrl+M` | Cambiar vista (Individual → Libro → Continuo) |
 | `Ctrl+Shift+C` | Activar / desactivar recorte automático de márgenes |
 | `F12` / `Ctrl+B` | Mostrar / ocultar panel lateral |
@@ -122,6 +130,7 @@ powershell -ExecutionPolicy Bypass -File scripts/build_mupdf.ps1
 powershell -ExecutionPolicy Bypass -File scripts/build_app.ps1
 powershell -ExecutionPolicy Bypass -File scripts/run_tests.ps1
 powershell -ExecutionPolicy Bypass -File scripts/package_portable.ps1
+powershell -ExecutionPolicy Bypass -File scripts/check_gates.ps1 -BinDir build
 ```
 
 > **Nota sobre Windows SmartScreen:** Al no contar con certificado comercial de firma de código, Windows puede mostrar un aviso de *editor desconocido* al ejecutar el binario. Puedes hacer clic derecho en el archivo → *Propiedades* → **Desbloquear**, o pulsar *Más información → Ejecutar de todas formas*.

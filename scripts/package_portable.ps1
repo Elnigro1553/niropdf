@@ -29,6 +29,8 @@ if (Test-Path $zipPath) { Remove-Item $zipPath -Force }
 New-Item -ItemType Directory -Path $stageDir -Force | Out-Null
 Copy-Item $exe (Join-Path $stageDir "niropdf.exe") -Force
 Copy-Item $fbExe (Join-Path $stageDir "niro_fallback.exe") -Force
+$sigDll = Join-Path $srcBinDir "niro_sig.dll"
+if (Test-Path $sigDll) { Copy-Item $sigDll (Join-Path $stageDir "niro_sig.dll") -Force }
 Copy-Item (Join-Path $root "assets\perrolibro.ico") (Join-Path $stageDir "perrolibro.ico") -Force
 Copy-Item (Join-Path $root "README.md") (Join-Path $stageDir "README.md") -Force
 Copy-Item (Join-Path $root "LICENSE") (Join-Path $stageDir "LICENSE") -Force

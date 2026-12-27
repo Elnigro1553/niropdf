@@ -1218,6 +1218,8 @@ int run_selftest(void) {
              "JSON outer scanner skips stray braces inside strings");
 
     /* Restore LOCALAPPDATA and remove temp dir */
+    fails += bt_run_fuzz_corpus(h_out, test_dir);
+
     SetEnvironmentVariableW(L"LOCALAPPDATA", old_local[0] ? old_local : NULL);
     delete_dir_contents(test_dir);
     RemoveDirectoryW(test_dir);

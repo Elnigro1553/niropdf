@@ -1,4 +1,5 @@
 #include "engine_internal.h"
+#include "niro_sig.h"
 
 /* --- Fallback single-page text extraction (multi-threaded search uses NiroCore directly!) --- */
 
@@ -177,6 +178,55 @@ void pdf_engine_free_outline(PdfOutlineNode *root) {
 bool pdf_engine_format_page_label(PdfEngineState *eng, int32_t page_index, wchar_t *out, size_t cap) {
     if (!eng || !eng->core || !out || cap < 2) return false;
     return niro_core_format_page_label(eng->core, page_index, out, cap);
+}
+
+bool pdf_engine_has_xfa(const PdfEngineState *eng) {
+    return eng && eng->core && niro_core_has_xfa(eng->core);
+}
+
+bool pdf_engine_has_sig(const PdfEngineState *eng) {
+    return eng && eng->core && niro_core_has_sig(eng->core);
+}
+
+bool pdf_engine_verify_first_sig(const PdfEngineState *eng, int32_t *out_status, wchar_t *out_summary, size_t cap) {
+    if (out_status) *out_status = NIRO_SIG_ERROR;
+    if (out_summary && cap > 0) out_summary[0] = L'\0';
+    if (!eng || !eng->core || !niro_core_has_sig(eng->core)) return false;
+
+    int64_t br[4] = {0};
+    NiroBuf der = {0};
+    bool got = niro_core_get_first_sig(eng->core, br, &der);
+    if (!got) {
+        niro_buf_free(&der);
+        if (out_summary && cap > 0) wcscpy_s(out_summary, cap, L"No se pudo extraer /ByteRange o /Contents.");
+        return false;
+    }
+
+    wchar_t dll_path[MAX_PATH * 2] = {0};
+    DWORD n = GetModuleFileNameW(NULL, dll_path, MAX_PATH * 2);
+    wchar_t *sl = (n > 0 && n < MAX_PATH * 2) ? wcsrchr(dll_path, L'\\') : NULL;
+    if (!sl) { niro_buf_free(&der); return false; }
+    wcscpy_s(sl + 1, (size_t)(MAX_PATH * 2 - (sl + 1 - dll_path)), L"niro_sig.dll");
+
+    HMODULE hmod = LoadLibraryW(dll_path);
+    if (!hmod) {
+        niro_buf_free(&der);
+        if (out_summary && cap > 0) wcscpy_s(out_summary, cap, L"Plugin opcional niro_sig.dll no instalado.");
+        return false;
+    }
+    NiroSigVerifyFn fn = (NiroSigVerifyFn)GetProcAddress(hmod, "niro_sig_verify_file");
+    NiroSigResult res; memset(&res, 0, sizeof(res));
+    int st = fn ? fn(niro_core_path(eng->core), br[0], br[1], br[2], br[3], der.data, der.len, &res) : NIRO_SIG_ERROR;
+    FreeLibrary(hmod);
+    niro_buf_free(&der);
+    if (out_status) *out_status = st;
+    if (out_summary && cap > 0) {
+        if (res.signer_name[0])
+            swprintf_s(out_summary, cap, L"%s — %s", res.signer_name, res.detail);
+        else
+            wcscpy_s(out_summary, cap, res.detail[0] ? res.detail : L"Error al verificar firma.");
+    }
+    return true;
 }
 
 /* --- Viewport <-> PDF coordinate mapping & interaction --- */

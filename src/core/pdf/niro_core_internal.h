@@ -51,6 +51,8 @@ struct NiroCoreDoc {
     uint32_t xref_count;
     uint32_t root_obj;
     bool is_encrypted;
+    bool has_xfa;
+    bool has_sig;
 
     NiroPageInfo *pages;
     int32_t page_count;

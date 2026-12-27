@@ -15,13 +15,23 @@ struct FallbackClient {
     uint64_t remote_shm;
 };
 
-static bool fb_read_all(HANDLE h, void *buf, size_t len) {
+#define FB_RPC_TIMEOUT_MS 10000u
+
+static bool fb_read_all_timeout(FallbackClient *fc, void *buf, size_t len, DWORD timeout_ms) {
     uint8_t *p = (uint8_t *)buf;
     size_t got = 0;
+    ULONGLONG t0 = GetTickCount64();
     while (got < len) {
-        DWORD chunk = (DWORD)((len - got) > 0x40000000ULL ? 0x40000000U : (len - got));
+        DWORD avail = 0;
+        if (!PeekNamedPipe(fc->h_out_rd, NULL, 0, NULL, &avail, NULL)) return false;
+        if (avail == 0) {
+            if (GetTickCount64() - t0 >= (ULONGLONG)timeout_ms) return false;
+            if (fc->h_proc && WaitForSingleObject(fc->h_proc, 10) == WAIT_OBJECT_0) return false;
+            continue;
+        }
+        DWORD want = (DWORD)((len - got) > (size_t)avail ? (size_t)avail : (len - got));
         DWORD rd = 0;
-        if (!ReadFile(h, p + got, chunk, &rd, NULL) || rd == 0) return false;
+        if (!ReadFile(fc->h_out_rd, p + got, want, &rd, NULL) || rd == 0) return false;
         got += rd;
     }
     return true;
@@ -227,7 +237,7 @@ static bool rpc(FallbackClient *fc, const FbReqHdr *req, const void *payload, Fb
             return false;
         }
     }
-    if (!fb_read_all(fc->h_out_rd, out_resp, sizeof(*out_resp)) || out_resp->magic != FB_PROTO_MAGIC) {
+    if (!fb_read_all_timeout(fc, out_resp, sizeof(*out_resp), FB_RPC_TIMEOUT_MS) || out_resp->magic != FB_PROTO_MAGIC) {
         fallback_client_shutdown(fc);
         return false;
     }
@@ -237,7 +247,7 @@ static bool rpc(FallbackClient *fc, const FbReqHdr *req, const void *payload, Fb
             return false;
         }
         uint8_t *buf = (uint8_t *)malloc(out_resp->payload_len);
-        if (!buf || !fb_read_all(fc->h_out_rd, buf, out_resp->payload_len)) {
+        if (!buf || !fb_read_all_timeout(fc, buf, out_resp->payload_len, FB_RPC_TIMEOUT_MS)) {
             free(buf);
             fallback_client_shutdown(fc);
             return false;
@@ -388,7 +398,7 @@ const uint8_t *fallback_client_render_band(
     float *out_bx1,
     float *out_by1)
 {
-    if (!fc || !fc->h_proc || view_w <= 0 || band_h <= 0) return NULL;
+    if (!fc || !fc->h_proc || view_w <= 0 || band_h <= 0 || view_w > 16384 || band_h > 16384) return NULL;
     size_t need = (size_t)view_w * (size_t)band_h * 4;
     if (!ensure_shm(fc, need)) return NULL;
     if (!ensure_remote_shm(fc)) return NULL;
