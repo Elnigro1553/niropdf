@@ -11,7 +11,7 @@
 typedef struct NiroTrigramIndex {
     int32_t page_count;
     uint64_t file_size;
-    uint8_t *bloom; /* page_count * 32 bytes (when building in RAM) */
+    uint8_t *bloom; /* page_count * NIRO_BLOOM_BYTES (when building in RAM) */
 } NiroTrigramIndex;
 
 void niro_index_path_for_doc(const wchar_t *pdf_path, uint64_t file_size, wchar_t *out, size_t cap);

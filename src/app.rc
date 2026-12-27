@@ -18,10 +18,10 @@ BEGIN
         BLOCK "040904b0"
         BEGIN
             VALUE "CompanyName", "NiroPDF"
-            VALUE "FileDescription", "NiroPDF - Native C PDF Reader"
+            VALUE "FileDescription", "NiroPDF - Native C PDF Reader (NiroCore)"
             VALUE "FileVersion", NIRO_VER_FILE_A
             VALUE "InternalName", "niropdf"
-            VALUE "LegalCopyright", "GNU AGPL-3.0 (MuPDF 1.28.7)"
+            VALUE "LegalCopyright", "NiroPDF Native C (GNU AGPL-3.0 package)"
             VALUE "OriginalFilename", "niropdf.exe"
             VALUE "ProductName", "NiroPDF Native C"
             VALUE "ProductVersion", NIRO_VERSION_STR_A

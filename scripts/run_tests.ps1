@@ -37,9 +37,9 @@ $vcvars = Find-VcVars64
 New-Item -ItemType Directory -Path $objDir -Force | Out-Null
 Remove-Item "$objDir\*.obj" -Force -ErrorAction SilentlyContinue
 
-$cFiles = Get-ChildItem $srcDir -Filter "*.c" |
+$cFiles = Get-ChildItem $srcDir -Recurse -Filter "*.c" |
     Where-Object { $_.Name -ne "fallback_worker.c" } |
-    Sort-Object Name | ForEach-Object { "`"$($_.FullName)`"" }
+    Sort-Object FullName | ForEach-Object { "`"$($_.FullName)`"" }
 
 $rspPath = Join-Path $buildDir "asan.rsp"
 $lines = @(
@@ -48,6 +48,10 @@ $lines = @(
     "/MT", "/Od", "/Zi", "/fsanitize=address", "/MP",
     "/DNDEBUG", "/DWIN64", "/DUNICODE", "/D_UNICODE",
     "/I`"$srcDir`"",
+    "/I`"$srcDir\core`"",
+    "/I`"$srcDir\fallback`"",
+    "/I`"$srcDir\ui`"",
+    "/I`"$srcDir\app`"",
     "/I`"$muDir\scripts\freetype`"",
     "/I`"$muDir\scripts\libjpeg`"",
     "/I`"$muDir\thirdparty\zlib`"",

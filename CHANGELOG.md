@@ -2,7 +2,14 @@
 
 Todos los cambios relevantes de **NiroPDF Native C** (basado en la referencia de diseño de `Elnigro1553/niropdf`).
 
-## [Nivel 5 — `exp/nirocore-level5`] — 2026-12-26 (experimental local)
+## [3.0.0] — 2026-12-27 (rama local `exp/nirocore-level5`)
+
+### Estructuración, metadatos y empaquetado
+- **Reorganización de `src/` por dominio:** `src/core/` (motor `NiroCore`, render, búsqueda, índice Bloom y geometría), `src/fallback/` (IPC y worker aislado MuPDF), `src/ui/` (interfaz Win32, vistas, pestañas, impresión e i18n) y `src/app/` (búsqueda multi-hilo, almacenamiento JSON, updater y `--selftest`/`--bench`), conservando `common.h`, `version.h`, `app.rc` y `app.manifest` en `src/`.
+- **Versionado unificado `3.0.0` / `3.0.0.0`:** actualizado en `src/version.h`, `src/app.manifest`, `src/app.rc`, `installer/NiroPdfNative.iss` y nuevo recurso `src/fallback/fallback.rc` (`VS_VERSION_INFO` embebido en `niro_fallback.exe`).
+- **Avisos e empaquetado:** `THIRD_PARTY_NOTICES.md` separado entre componentes de `niropdf.exe` (`FreeType slim`, `zlib`, `libjpeg`) y `niro_fallback.exe` (`MuPDF 1.28.7`, `jbig2dec`, `OpenJPEG`, `URW Base14`); `LICENSE` y `THIRD_PARTY_NOTICES.md` incluidos tanto en el ZIP portable (`scripts/package_portable.ps1`) como en `installer/NiroPdfNative.iss`.
+- **Scripts de compilación:** `scripts/build_app.ps1` y `scripts/run_tests.ps1` actualizados con búsqueda recursiva, rutas `/I` por subcarpeta y verificación `dumpbin` de dependencias y endurecimiento en ambos ejecutables.
+- **Suite `--selftest`:** **35/35** comprobaciones en ASAN y Release (incluyendo verificación de píxeles amarillos en orden circular de búsqueda).
 
 ### Motor híbrido zero-copy `NiroCore` (0 bytes de MuPDF en `niropdf.exe`)
 - **`niro_core.c`:** lectura zero-copy vía `mmap`, tabla XRef compacta de 8 B/objeto (clásica + `/Type /XRef` + predictores PNG/TIFF + `/Prev`), caché LRU de 2 ranuras para `/ObjStm`, `/Pages`, `/Outlines` y `/Annots`.
@@ -12,7 +19,7 @@ Todos los cambios relevantes de **NiroPDF Native C** (basado en la referencia de
 - **Optimización extrema de RAM:** eliminado el doble buffer duplicado de pantalla completa (`app->vp_bmp` + `eng->band_bmp`), `band_dib` ajustado solo al rectángulo visible de la página, `/Differences` disperso, heap privado destruible para FreeType + `NiroRender` (liberado tras 500 ms de inactividad y tras búsqueda), `niro_core_trim_caches`, y `xref` ajustada al tamaño exacto (`176.0 KB` / 22,602 entradas).
 - **Índice virtualizado (`sidebar.c`):** `NiroSidebarOutline` *owner-draw* (16 B/fila) en lugar de `SysTreeView32`, con caché negativa de miniaturas fallidas (evita bucles de reintento).
 - **Resultados medidos (`83800_spa_merged.pdf`, 4,266 págs.):** `niropdf.exe` **1.38 MB** (7 DLLs nativas, CFG `C160`), apertura **18.80 ms**, índice **6.00 ms**, búsqueda `"jesus"` **719.65 ms frío / 291.11 ms tibio** (1.er hit **24.31 ms**, 2,352 coincidencias), rara `"melquisedec"` **20.27 ms**, RAM reposo **2.87 MB Priv**, pico búsqueda **6.91 MB WS / 9.78 MB Priv**, RAM post-búsqueda **2.90 MB Priv**, **0.00 MB** de MuPDF en libros normales.
-- **Pruebas y verificación visual:** **34/34** `--selftest` en ASAN y Release (`low_integrity=1 job_sandbox=1`), empaquetado portable (`3.16 MB`) y verificación visual `--dump-bmp` en páginas 1, 2027 y 2501.
+- **Pruebas y verificación visual:** **35/35** `--selftest` en ASAN y Release (`low_integrity=1 job_sandbox=1`), empaquetado portable (`NiroPdf-Native-win-x64.zip`) y verificación visual `--dump-bmp` en páginas 1, 2027, 2501, 4209 y 4250.
 
 ## [2.1.1] — 2026-12-26
 

@@ -52,9 +52,9 @@ Remove-Item "$objDir\*.obj" -Force -ErrorAction SilentlyContinue
 Remove-Item "$fbObjDir\*.obj" -Force -ErrorAction SilentlyContinue
 
 # 1. Main executable: niropdf.exe (NiroCore zero-copy + FreeType slim + libjpeg + zlib — ZERO MuPDF!)
-$mainCFiles = Get-ChildItem $srcDir -Filter "*.c" |
+$mainCFiles = Get-ChildItem $srcDir -Recurse -Filter "*.c" |
     Where-Object { $_.Name -ne "fallback_worker.c" } |
-    Sort-Object Name | ForEach-Object { "`"$($_.FullName)`"" }
+    Sort-Object FullName | ForEach-Object { "`"$($_.FullName)`"" }
 
 $rspPath = Join-Path $buildDir "app.rsp"
 $lines = @(
@@ -63,6 +63,10 @@ $lines = @(
     "/MT", "/O2", "/Oi", "/Gy", "/GL", "/GS", "/guard:cf", "/MP",
     "/DNDEBUG", "/DWIN64", "/DUNICODE", "/D_UNICODE",
     "/I`"$srcDir`"",
+    "/I`"$srcDir\core`"",
+    "/I`"$srcDir\fallback`"",
+    "/I`"$srcDir\ui`"",
+    "/I`"$srcDir\app`"",
     "/I`"$muDir\scripts\freetype`"",
     "/I`"$muDir\scripts\libjpeg`"",
     "/I`"$muDir\thirdparty\zlib`"",
@@ -92,6 +96,8 @@ $linkLines = @(
 [System.IO.File]::WriteAllLines($linkRsp, $linkLines, [System.Text.Encoding]::ASCII)
 
 # 2. Sandboxed fallback worker: niro_fallback.exe (stripped MuPDF, spawned lazily on demand)
+$fbResFile = Join-Path $buildDir "fallback.res"
+$fbRcFile = Join-Path $srcDir "fallback\fallback.rc"
 $fbRsp = Join-Path $buildDir "fallback.rsp"
 $fbLines = @(
     "/nologo",
@@ -99,10 +105,11 @@ $fbLines = @(
     "/MT", "/O2", "/Oi", "/Gy", "/GL", "/GS", "/guard:cf",
     "/DNDEBUG", "/DWIN64", "/DUNICODE", "/D_UNICODE",
     "/I`"$srcDir`"",
+    "/I`"$srcDir\fallback`"",
     "/I`"$muDir\include`"",
     "/Fo`"$fbObjDir\\`"",
     "/c",
-    "`"$srcDir\fallback_worker.c`""
+    "`"$srcDir\fallback\fallback_worker.c`""
 )
 [System.IO.File]::WriteAllLines($fbRsp, $fbLines, [System.Text.Encoding]::ASCII)
 
@@ -115,6 +122,7 @@ $fbLinkLines = @(
     "/GUARD:CF", "/DYNAMICBASE", "/NXCOMPAT", "/HIGHENTROPYVA", "/CETCOMPAT",
     "/OUT:`"$fbExe`"",
     "`"$fbObjDir\*.obj`"",
+    "`"$fbResFile`"",
     "`"$buildDir\libmupdf_stripped.lib`"",
     "`"$buildDir\libthirdparty_stripped.lib`"",
     "`"$buildDir\libresources_base14.lib`"",
@@ -128,6 +136,8 @@ $bat = @"
 call "$vcvars" >nul
 if errorlevel 1 exit /b 1
 rc.exe /nologo /fo "$resFile" "$rcFile"
+if errorlevel 1 exit /b 1
+rc.exe /nologo /I"$srcDir" /fo "$fbResFile" "$fbRcFile"
 if errorlevel 1 exit /b 1
 echo === Compiling niropdf.exe (NiroCore, ZERO MuPDF) ===
 cl.exe @"$rspPath"
@@ -143,6 +153,10 @@ echo === DEPENDENTS (niropdf.exe) ===
 dumpbin.exe /nologo /dependents "$outExe"
 echo === HARDENING (niropdf.exe) ===
 dumpbin.exe /nologo /headers "$outExe" | findstr /I "DLL characteristics Guard"
+echo === DEPENDENTS (niro_fallback.exe) ===
+dumpbin.exe /nologo /dependents "$fbExe"
+echo === HARDENING (niro_fallback.exe) ===
+dumpbin.exe /nologo /headers "$fbExe" | findstr /I "DLL characteristics Guard"
 "@
 [System.IO.File]::WriteAllText($batPath, $bat, [System.Text.Encoding]::ASCII)
 

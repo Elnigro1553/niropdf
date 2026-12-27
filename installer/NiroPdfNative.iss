@@ -1,13 +1,16 @@
 ; Instalador oficial de NiroPDF para Windows (x64)
-; Sin requisito de .NET ni VC++ Redistributable — 1 solo ejecutable portable (~4.7 MB)
+; Sin requisito de .NET ni VC++ Redistributable — Arquitectura híbrida portable (niropdf.exe ~1.4 MB + niro_fallback.exe ~4.2 MB)
 ; Reemplaza limpiamente la versión anterior de NiroPDF (C# / .NET)
 #define MyAppName "NiroPDF"
-#define MyAppVersion "2.1.1"
+#define MyAppVersion "3.0.0"
 #define MyAppPublisher "Elnigro1553"
 #define MyAppURL "https://github.com/Elnigro1553/niropdf"
 #define MyAppExeName "niropdf.exe"
 #ifndef MyExePath
   #define MyExePath "..\build\niropdf.exe"
+#endif
+#ifndef MyFallbackExePath
+  #define MyFallbackExePath "..\build\niro_fallback.exe"
 #endif
 
 [Setup]
@@ -60,8 +63,10 @@ Type: files; Name: "{app}\LectorPdf.pdb"
 
 [Files]
 Source: "{#MyExePath}"; DestDir: "{app}"; DestName: "{#MyAppExeName}"; Flags: ignoreversion
-Source: "..\build\niro_fallback.exe"; DestDir: "{app}"; DestName: "niro_fallback.exe"; Flags: ignoreversion
+Source: "{#MyFallbackExePath}"; DestDir: "{app}"; DestName: "niro_fallback.exe"; Flags: ignoreversion
 Source: "..\assets\perrolibro.ico"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\LICENSE"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\THIRD_PARTY_NOTICES.md"; DestDir: "{app}"; Flags: ignoreversion
 
 [Icons]
 Name: "{autoprograms}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"
