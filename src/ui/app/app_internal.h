@@ -182,6 +182,7 @@ typedef struct AppState {
     int home_hover_kind;
     int home_hover_idx;
     bool checking_update;
+    bool applying_update;
 
     /* Tab bar hover tracking */
     int hover_tab_zone; /* -2=none, -1=home, 0..N-1=tab, 1000+i=close, 2000=+ */

@@ -646,7 +646,7 @@ bool app_handle_home_click(AppState *app, int mx, int my) {
             return true;
         }
         case HOME_HIT_UPDATE:
-            if (!app->checking_update) {
+            if (!app->checking_update && !app->applying_update) {
                 app->checking_update = true;
                 app_invalidate_viewport(app);
                 updater_check_async(app->hwnd);

@@ -13,6 +13,7 @@ typedef WORD INTERNET_PORT;
 #define WINHTTP_FLAG_SECURE                 0x00800000
 #define WINHTTP_NO_ADDITIONAL_HEADERS       NULL
 #define WINHTTP_NO_REQUEST_DATA             NULL
+#define WINHTTP_QUERY_CONTENT_LENGTH        5
 #define WINHTTP_QUERY_STATUS_CODE           19
 #define WINHTTP_QUERY_FLAG_NUMBER           0x20000000
 #define WINHTTP_QUERY_LOCATION              33
@@ -454,30 +455,157 @@ typedef struct ApplyCtx {
     UpdateCheckResult info;
 } ApplyCtx;
 
+static volatile LONG g_updater_cancel = 0;
+
+void updater_cancel_download(void) {
+    InterlockedExchange(&g_updater_cancel, 1);
+}
+
+static bool winhttp_stream_to_file_sha256(HMODULE wh, const wchar_t *start_url, const wchar_t *dest_path,
+                                          size_t max_bytes, HWND notify,
+                                          char out_hex[65], bool *out_cancelled) {
+    if (out_hex) out_hex[0] = '\0';
+    if (out_cancelled) *out_cancelled = false;
+    WinHttpOpenFn               pOpen   = (WinHttpOpenFn)GetProcAddress(wh, "WinHttpOpen");
+    WinHttpConnectFn            pConn   = (WinHttpConnectFn)GetProcAddress(wh, "WinHttpConnect");
+    WinHttpOpenRequestFn        pReq    = (WinHttpOpenRequestFn)GetProcAddress(wh, "WinHttpOpenRequest");
+    WinHttpSendRequestFn        pSend   = (WinHttpSendRequestFn)GetProcAddress(wh, "WinHttpSendRequest");
+    WinHttpReceiveResponseFn    pRecv   = (WinHttpReceiveResponseFn)GetProcAddress(wh, "WinHttpReceiveResponse");
+    WinHttpQueryHeadersFn       pQryHdr = (WinHttpQueryHeadersFn)GetProcAddress(wh, "WinHttpQueryHeaders");
+    WinHttpQueryDataAvailableFn pQryAv  = (WinHttpQueryDataAvailableFn)GetProcAddress(wh, "WinHttpQueryDataAvailable");
+    WinHttpReadDataFn           pRead   = (WinHttpReadDataFn)GetProcAddress(wh, "WinHttpReadData");
+    WinHttpSetTimeoutsFn        pTime   = (WinHttpSetTimeoutsFn)GetProcAddress(wh, "WinHttpSetTimeouts");
+    WinHttpSetOptionFn          pOpt    = (WinHttpSetOptionFn)GetProcAddress(wh, "WinHttpSetOption");
+    WinHttpCloseHandleFn        pClose  = (WinHttpCloseHandleFn)GetProcAddress(wh, "WinHttpCloseHandle");
+    if (!pOpen || !pConn || !pReq || !pSend || !pRecv || !pQryHdr || !pQryAv || !pRead || !pClose) return false;
+
+    HMODULE bc = LoadLibraryW(L"bcrypt.dll");
+    if (!bc) return false;
+    BCryptOpenAlgFn    pOpenAlg  = (BCryptOpenAlgFn)GetProcAddress(bc, "BCryptOpenAlgorithmProvider");
+    BCryptCloseAlgFn   pCloseAlg = (BCryptCloseAlgFn)GetProcAddress(bc, "BCryptCloseAlgorithmProvider");
+    BCryptCreateHashFn pCreate   = (BCryptCreateHashFn)GetProcAddress(bc, "BCryptCreateHash");
+    BCryptHashDataFn   pHash     = (BCryptHashDataFn)GetProcAddress(bc, "BCryptHashData");
+    BCryptFinishHashFn pFinish   = (BCryptFinishHashFn)GetProcAddress(bc, "BCryptFinishHash");
+    BCryptDestroyHashFn pDestroy = (BCryptDestroyHashFn)GetProcAddress(bc, "BCryptDestroyHash");
+    BCRYPT_ALG_HANDLE_U alg = NULL;
+    BCRYPT_HASH_HANDLE_U hh = NULL;
+    if (!pOpenAlg || !pCloseAlg || !pCreate || !pHash || !pFinish || !pDestroy ||
+        pOpenAlg(&alg, L"SHA256", NULL, 0) != 0 ||
+        pCreate(alg, &hh, NULL, 0, NULL, 0, 0) != 0) {
+        if (hh && pDestroy) pDestroy(hh);
+        if (alg && pCloseAlg) pCloseAlg(alg, 0);
+        FreeLibrary(bc);
+        return false;
+    }
+
+    wchar_t cur_url[1024];
+    wcsncpy_s(cur_url, 1024, start_url, _TRUNCATE);
+    bool ok = false;
+    HINTERNET hSess = pOpen(L"NiroPDF-Native/" NIRO_VERSION_STR, WINHTTP_ACCESS_TYPE_DEFAULT_PROXY, WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
+    if (!hSess) goto cleanup_bc;
+    if (pTime) pTime(hSess, 8000, 8000, 8000, 20000);
+
+    for (int redir = 0; redir < 5; redir++) {
+        if (InterlockedCompareExchange(&g_updater_cancel, 0, 0)) {
+            if (out_cancelled) *out_cancelled = true;
+            break;
+        }
+        wchar_t host[256] = {0}, path[1024] = {0};
+        if (!split_https_url(cur_url, host, 256, path, 1024) || !updater_is_allowed_download_host(host)) break;
+        HINTERNET hConn = pConn(hSess, host, INTERNET_DEFAULT_HTTPS_PORT, 0);
+        if (!hConn) break;
+        HINTERNET hReq = pReq(hConn, L"GET", path, NULL, WINHTTP_NO_REFERER, WINHTTP_DEFAULT_ACCEPT_TYPES, WINHTTP_FLAG_SECURE);
+        if (!hReq) { pClose(hConn); break; }
+        if (pOpt) { DWORD pol = WINHTTP_OPTION_REDIRECT_POLICY_NEVER; pOpt(hReq, WINHTTP_OPTION_REDIRECT_POLICY, &pol, sizeof(pol)); }
+        BOOL sent = pSend(hReq, NULL, 0, WINHTTP_NO_REQUEST_DATA, 0, 0, 0) && pRecv(hReq, NULL);
+        if (!sent) { pClose(hReq); pClose(hConn); break; }
+        DWORD status = 0, slen = sizeof(status);
+        pQryHdr(hReq, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER, WINHTTP_HEADER_NAME_BY_INDEX, &status, &slen, WINHTTP_NO_HEADER_INDEX);
+        if (status == 301 || status == 302 || status == 303 || status == 307 || status == 308) {
+            wchar_t loc[1024] = {0}; DWORD lbytes = sizeof(loc) - sizeof(wchar_t);
+            BOOL got_l = pQryHdr(hReq, WINHTTP_QUERY_LOCATION, WINHTTP_HEADER_NAME_BY_INDEX, loc, &lbytes, WINHTTP_NO_HEADER_INDEX);
+            pClose(hReq); pClose(hConn);
+            if (!got_l || !loc[0]) break;
+            wcsncpy_s(cur_url, 1024, loc, _TRUNCATE);
+            continue;
+        }
+        if (status == 200) {
+            uint64_t total_expected = 0;
+            wchar_t cl_buf[64] = {0}; DWORD cl_bytes = sizeof(cl_buf) - sizeof(wchar_t);
+            if (pQryHdr(hReq, WINHTTP_QUERY_CONTENT_LENGTH, WINHTTP_HEADER_NAME_BY_INDEX, cl_buf, &cl_bytes, WINHTTP_NO_HEADER_INDEX)) {
+                total_expected = (uint64_t)_wcstoui64(cl_buf, NULL, 10);
+            }
+            HANDLE hf = CreateFileW(dest_path, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+            uint8_t *chunk = (uint8_t *)malloc(65536);
+            if (hf != INVALID_HANDLE_VALUE && chunk) {
+                uint64_t got_total = 0;
+                int last_pct = -2;
+                bool stream_ok = true;
+                for (;;) {
+                    if (InterlockedCompareExchange(&g_updater_cancel, 0, 0)) {
+                        if (out_cancelled) *out_cancelled = true;
+                        stream_ok = false;
+                        break;
+                    }
+                    DWORD avail = 0;
+                    if (!pQryAv(hReq, &avail) || avail == 0) break;
+                    DWORD want = avail > 65536 ? 65536 : avail;
+                    if (got_total + want > (uint64_t)max_bytes) { stream_ok = false; break; }
+                    DWORD rd = 0;
+                    if (!pRead(hReq, chunk, want, &rd) || rd == 0) break;
+                    DWORD wr = 0;
+                    if (!WriteFile(hf, chunk, rd, &wr, NULL) || wr != rd || pHash(hh, chunk, rd, 0) != 0) {
+                        stream_ok = false;
+                        break;
+                    }
+                    got_total += rd;
+                    if (notify && IsWindow(notify)) {
+                        int pct = (total_expected > 0) ? (int)((got_total * 100ULL) / total_expected) : -1;
+                        if (pct > 100) pct = 100;
+                        if (pct != last_pct && (pct < 0 || pct >= last_pct + 2 || pct == 100)) {
+                            last_pct = pct;
+                            PostMessageW(notify, WM_APP_UPDATE_PROGRESS, (WPARAM)pct, (LPARAM)got_total);
+                        }
+                    }
+                }
+                if (stream_ok && got_total > 0) {
+                    FlushFileBuffers(hf);
+                    uint8_t digest[32] = {0};
+                    if (pFinish(hh, digest, 32, 0) == 0 && out_hex) {
+                        static const char hx[] = "0123456789abcdef";
+                        for (int i = 0; i < 32; i++) {
+                            out_hex[i * 2]     = hx[(digest[i] >> 4) & 0xF];
+                            out_hex[i * 2 + 1] = hx[digest[i] & 0xF];
+                        }
+                        out_hex[64] = '\0';
+                        ok = true;
+                    }
+                }
+            }
+            free(chunk);
+            if (hf != INVALID_HANDLE_VALUE) CloseHandle(hf);
+            if (!ok) DeleteFileW(dest_path);
+        }
+        pClose(hReq); pClose(hConn);
+        break;
+    }
+    pClose(hSess);
+cleanup_bc:
+    if (hh && pDestroy) pDestroy(hh);
+    if (alg && pCloseAlg) pCloseAlg(alg, 0);
+    FreeLibrary(bc);
+    return ok;
+}
+
 static DWORD WINAPI updater_apply_proc(LPVOID param) {
     ApplyCtx *ac = (ApplyCtx *)param;
     UpdateApplyResult *ar = (UpdateApplyResult *)calloc(1, sizeof(UpdateApplyResult));
     if (!ar) { free(ac); return 0; }
+    InterlockedExchange(&g_updater_cancel, 0);
+
     HMODULE wh = LoadLibraryW(L"winhttp.dll");
-    uint8_t *sums = NULL, *zip_buf = NULL;
-    size_t sums_len = 0, zip_len = 0;
-    if (!wh) { wcscpy_s(ar->error_msg, 256, i18n_tr(STR_UPD_ERR_WINHTTP_LOAD)); goto done; }
-
-    if (!winhttp_fetch_https(wh, ac->info.sha256_url, NULL, 65536, &sums, &sums_len, NULL) ||
-        !winhttp_fetch_https(wh, ac->info.asset_url, NULL, 64u * 1024u * 1024u, &zip_buf, &zip_len, NULL)) {
-        wcscpy_s(ar->error_msg, 256, i18n_tr(STR_UPD_ERR_NETWORK));
-        goto done;
-    }
-    char actual_hex[65] = {0};
-    char *asset_u8 = niro_wide_to_utf8(ac->info.asset_name);
-    bool verified = asset_u8 && updater_compute_sha256_hex(zip_buf, zip_len, actual_hex) &&
-                    updater_verify_sha256_in_sums((const char *)sums, asset_u8, actual_hex);
-    free(asset_u8);
-    if (!verified) {
-        wcscpy_s(ar->error_msg, 256, i18n_tr(STR_MSG_UPDATE_VERIFY_FAIL));
-        goto done;
-    }
-
+    uint8_t *sums = NULL;
+    size_t sums_len = 0;
     wchar_t tmp[MAX_PATH] = {0}, udir[MAX_PATH * 2], zpath[MAX_PATH * 2], sdir[MAX_PATH * 2];
     GetTempPathW(MAX_PATH, tmp);
     swprintf_s(udir, MAX_PATH * 2, L"%sniro_update_%lu", tmp, (unsigned long)GetCurrentProcessId());
@@ -486,12 +614,48 @@ static DWORD WINAPI updater_apply_proc(LPVOID param) {
     CreateDirectoryW(udir, NULL);
     CreateDirectoryW(sdir, NULL);
 
-    HANDLE hf = CreateFileW(zpath, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
-    if (hf == INVALID_HANDLE_VALUE) { wcscpy_s(ar->error_msg, 256, L"No se pudo escribir el archivo temporal."); goto done; }
-    DWORD wr = 0; BOOL wok = WriteFile(hf, zip_buf, (DWORD)zip_len, &wr, NULL);
-    if (wok) FlushFileBuffers(hf);
-    CloseHandle(hf);
-    if (!wok || wr != (DWORD)zip_len) { DeleteFileW(zpath); wcscpy_s(ar->error_msg, 256, L"Error escribiendo actualizacion."); goto done; }
+    if (!wh) { wcscpy_s(ar->error_msg, 256, i18n_tr(STR_UPD_ERR_WINHTTP_LOAD)); goto done; }
+
+    /* Check portable directory write permissions BEFORE downloading / closing */
+    if (!ac->info.is_installer_asset) {
+        wchar_t exe[MAX_PATH * 2] = {0}, probe[MAX_PATH * 2] = {0};
+        DWORD en = GetModuleFileNameW(NULL, exe, MAX_PATH * 2);
+        wchar_t *sl = (en > 0 && en < MAX_PATH * 2) ? wcsrchr(exe, L'\\') : NULL;
+        if (!sl) { wcscpy_s(ar->error_msg, 256, L"No se pudo verificar la carpeta de NiroPDF."); goto done; }
+        *sl = L'\0';
+        swprintf_s(probe, MAX_PATH * 2, L"%s\\.niro_write_test", exe);
+        HANDLE hp = CreateFileW(probe, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_TEMPORARY, NULL);
+        if (hp == INVALID_HANDLE_VALUE) {
+            wcscpy_s(ar->error_msg, 256, i18n_is_en()
+                ? L"No write permission in the NiroPDF folder. Move the portable copy or use the installer."
+                : L"Sin permisos de escritura en la carpeta de NiroPDF. Mueve la copia portable o usa el instalador.");
+            goto done;
+        }
+        CloseHandle(hp);
+        DeleteFileW(probe);
+    }
+
+    if (!winhttp_fetch_https(wh, ac->info.sha256_url, NULL, 65536, &sums, &sums_len, NULL)) {
+        wcscpy_s(ar->error_msg, 256, i18n_tr(STR_UPD_ERR_NETWORK));
+        goto done;
+    }
+
+    char actual_hex[65] = {0};
+    bool cancelled = false;
+    if (!winhttp_stream_to_file_sha256(wh, ac->info.asset_url, zpath, 64u * 1024u * 1024u,
+                                       ac->notify, actual_hex, &cancelled)) {
+        if (cancelled) ar->cancelled = true;
+        else wcscpy_s(ar->error_msg, 256, i18n_tr(STR_UPD_ERR_NETWORK));
+        goto done;
+    }
+    char *asset_u8 = niro_wide_to_utf8(ac->info.asset_name);
+    bool verified = asset_u8 && updater_verify_sha256_in_sums((const char *)sums, asset_u8, actual_hex);
+    free(asset_u8);
+    if (!verified) {
+        DeleteFileW(zpath);
+        wcscpy_s(ar->error_msg, 256, i18n_tr(STR_MSG_UPDATE_VERIFY_FAIL));
+        goto done;
+    }
 
     /* Extract using built-in Windows 10/11 tar.exe */
     wchar_t tar_cmd[MAX_PATH * 4];
@@ -557,8 +721,14 @@ static DWORD WINAPI updater_apply_proc(LPVOID param) {
             "for %%%%F in (niro_sig.dll niro_fallback.exe niropdf.exe) do (\r\n"
             "  if exist \"!DST!\\%%%%F.new\" (\r\n"
             "    if exist \"!DST!\\%%%%F\" (\r\n"
-            "      move /Y \"!DST!\\%%%%F\" \"!DST!\\%%%%F.bak\" >NUL\r\n"
-            "      if errorlevel 1 goto :rollback\r\n"
+            "      set \"MVOK=0\"\r\n"
+            "      for /L %%%%R in (1,1,5) do (\r\n"
+            "        if \"!MVOK!\"==\"0\" (\r\n"
+            "          move /Y \"!DST!\\%%%%F\" \"!DST!\\%%%%F.bak\" >NUL 2>NUL\r\n"
+            "          if not errorlevel 1 (set \"MVOK=1\") else (timeout /t 1 /nobreak >NUL)\r\n"
+            "        )\r\n"
+            "      )\r\n"
+            "      if \"!MVOK!\"==\"0\" goto :rollback\r\n"
             "    )\r\n"
             "    move /Y \"!DST!\\%%%%F.new\" \"!DST!\\%%%%F\" >NUL\r\n"
             "    if errorlevel 1 goto :rollback\r\n"
@@ -598,7 +768,7 @@ static DWORD WINAPI updater_apply_proc(LPVOID param) {
     }
 
 done:
-    free(zip_buf); free(sums);
+    free(sums);
     if (wh) FreeLibrary(wh);
     if (IsWindow(ac->notify)) PostMessageW(ac->notify, WM_APP_UPDATE_APPLY_STATUS, 0, (LPARAM)ar);
     else free(ar);

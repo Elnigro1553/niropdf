@@ -571,6 +571,7 @@ bool app_handle_keydown(AppState *app, HWND hwnd, const MSG *msg) {
     }
 
     if (msg->wParam == VK_ESCAPE) {
+        if (app->applying_update) { updater_cancel_download(); return true; }
         if (app->snapshot_mode) { app->snapshot_mode = false; app->is_dragging_snapshot = false; app->status_override[0] = L'\0'; app_invalidate_viewport(app); app_invalidate_statusbar(app); return true; }
         if (app->search_bar_visible) { app_toggle_search_bar(app, false); return true; }
         if (app->sel.char_count > 0) { app_clear_selection(app); app_invalidate_viewport(app); return true; }

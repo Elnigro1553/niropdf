@@ -492,6 +492,7 @@ static LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM l
                     if (res->asset_url[0] && res->sha256_url[0]) {
                         swprintf(msgbuf, 512, i18n_tr(STR_MSG_UPDATE_AVAIL_AUTO_FMT), res->latest_tag, NIRO_VERSION_STR);
                         if (MessageBoxW(hwnd, msgbuf, NIRO_APP_NAME, MB_YESNO | MB_ICONINFORMATION) == IDYES) {
+                            app->applying_update = true;
                             wcscpy_s(app->status_override, 256, i18n_tr(STR_MSG_UPDATE_DOWNLOADING));
                             app_invalidate_statusbar(app);
                             updater_download_and_apply_async(hwnd, res);
@@ -515,13 +516,35 @@ static LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM l
             return 0;
         }
 
+        case WM_APP_UPDATE_PROGRESS: {
+            int pct = (int)wParam;
+            uint64_t bytes = (uint64_t)lParam;
+            if (app->applying_update) {
+                if (pct >= 0) {
+                    swprintf_s(app->status_override, 256, i18n_is_en()
+                        ? L"Downloading update… %d%% (Esc to cancel)"
+                        : L"Descargando actualización… %d%% (Esc para cancelar)", pct);
+                } else {
+                    swprintf_s(app->status_override, 256, i18n_is_en()
+                        ? L"Downloading update… %.1f MB (Esc to cancel)"
+                        : L"Descargando actualización… %.1f MB (Esc para cancelar)", (double)bytes / (1024.0 * 1024.0));
+                }
+                app_invalidate_statusbar(app);
+            }
+            return 0;
+        }
+
         case WM_APP_UPDATE_APPLY_STATUS: {
             UpdateApplyResult *ar = (UpdateApplyResult *)lParam;
+            app->applying_update = false;
             if (ar) {
                 if (ar->ok && ar->should_exit) {
                     wcscpy_s(app->status_override, 256, i18n_tr(STR_MSG_UPDATE_INSTALLING));
                     app_invalidate_statusbar(app);
                     PostMessageW(hwnd, WM_CLOSE, 0, 0);
+                } else if (ar->cancelled) {
+                    app->status_override[0] = L'\0';
+                    app_invalidate_statusbar(app);
                 } else {
                     app->status_override[0] = L'\0';
                     app_invalidate_statusbar(app);

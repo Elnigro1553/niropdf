@@ -6,6 +6,7 @@
 
 #define WM_APP_UPDATE_RESULT       (WM_APP + 20)
 #define WM_APP_UPDATE_APPLY_STATUS (WM_APP + 21)
+#define WM_APP_UPDATE_PROGRESS     (WM_APP + 22)
 
 typedef struct UpdateCheckResult {
     bool ok;
@@ -22,11 +23,13 @@ typedef struct UpdateCheckResult {
 typedef struct UpdateApplyResult {
     bool ok;
     bool should_exit;
+    bool cancelled;
     wchar_t error_msg[256];
 } UpdateApplyResult;
 
 void updater_check_async(HWND notify_hwnd);
 void updater_download_and_apply_async(HWND notify_hwnd, const UpdateCheckResult *info);
+void updater_cancel_download(void);
 
 /* Testable helpers (used by --selftest) */
 void updater_recover_leftovers_in_dir(const wchar_t *app_dir_or_null);
