@@ -79,6 +79,20 @@ void eng_apply_theme_filter_sse2(uint8_t *bgra, int pixel_count, ReadingTheme th
         const __m128i addc = _mm_setr_epi16(36, 31, 28, 255, 36, 31, 28, 255);
         int i = 0;
         for (; i + 16 <= total_bytes; i += 16) {
+            /* Fast check: if any pixel in this 4-px chunk is tagged photo (alpha==254), handle per-pixel */
+            if (bgra[i + 3] == 254 || bgra[i + 7] == 254 || bgra[i + 11] == 254 || bgra[i + 15] == 254) {
+                for (int k = 0; k < 16; k += 4) {
+                    if (bgra[i + k + 3] == 254) {
+                        bgra[i + k + 3] = 255; /* Smart Dark Mode: preserve color photo */
+                    } else {
+                        bgra[i + k + 0] = (uint8_t)(36 + (((255 - bgra[i + k + 0]) * 202) >> 8));
+                        bgra[i + k + 1] = (uint8_t)(31 + (((255 - bgra[i + k + 1]) * 200) >> 8));
+                        bgra[i + k + 2] = (uint8_t)(28 + (((255 - bgra[i + k + 2]) * 200) >> 8));
+                        bgra[i + k + 3] = 255;
+                    }
+                }
+                continue;
+            }
             __m128i v = _mm_loadu_si128((const __m128i *)(bgra + i));
             __m128i lo = _mm_sub_epi16(ff, _mm_unpacklo_epi8(v, zero));
             __m128i hi = _mm_sub_epi16(ff, _mm_unpackhi_epi8(v, zero));
@@ -87,10 +101,14 @@ void eng_apply_theme_filter_sse2(uint8_t *bgra, int pixel_count, ReadingTheme th
             _mm_storeu_si128((__m128i *)(bgra + i), _mm_packus_epi16(lo, hi));
         }
         for (; i < total_bytes; i += 4) {
-            bgra[i + 0] = (uint8_t)(36 + (((255 - bgra[i + 0]) * 202) >> 8));
-            bgra[i + 1] = (uint8_t)(31 + (((255 - bgra[i + 1]) * 200) >> 8));
-            bgra[i + 2] = (uint8_t)(28 + (((255 - bgra[i + 2]) * 200) >> 8));
-            bgra[i + 3] = 255;
+            if (bgra[i + 3] == 254) {
+                bgra[i + 3] = 255;
+            } else {
+                bgra[i + 0] = (uint8_t)(36 + (((255 - bgra[i + 0]) * 202) >> 8));
+                bgra[i + 1] = (uint8_t)(31 + (((255 - bgra[i + 1]) * 200) >> 8));
+                bgra[i + 2] = (uint8_t)(28 + (((255 - bgra[i + 2]) * 200) >> 8));
+                bgra[i + 3] = 255;
+            }
         }
     }
 }

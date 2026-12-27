@@ -1,5 +1,87 @@
 #include "render_internal.h"
 
+static bool is_ws_byte(uint8_t c) {
+    return c == ' ' || c == '\t' || c == '\r' || c == '\n' || c == '\f' || c == 0;
+}
+
+static bool parse_and_draw_inline_image(NrCtx *ctx, NiroSpan *s) {
+    if (!ctx || !s || s->len < 4) return false;
+    const uint8_t *p = s->ptr, *end = s->ptr + s->len;
+    /* Find ID operator separating inline dict from image bytes */
+    const uint8_t *id_pos = NULL;
+    for (const uint8_t *q = p; q + 2 <= end; q++) {
+        if (q[0] == 'I' && q[1] == 'D' &&
+            (q == p || is_ws_byte(q[-1]) || q[-1] == '/' || q[-1] == ']') &&
+            (q + 2 < end && is_ws_byte(q[2]))) {
+            id_pos = q;
+            break;
+        }
+    }
+    if (!id_pos) return false;
+    size_t dlen = (size_t)(id_pos - p);
+    if (dlen > 4096) return false;
+
+    const uint8_t *data_start = id_pos + 2;
+    if (data_start < end && data_start[0] == '\r' && data_start + 1 < end && data_start[1] == '\n') {
+        data_start += 2;
+    } else if (data_start < end && is_ws_byte(data_start[0])) {
+        data_start += 1;
+    }
+
+    /* Wrap inline dict entries in << ... >> for niro_pdf_dict_get */
+    char dict_buf[4104];
+    dict_buf[0] = '<'; dict_buf[1] = '<';
+    memcpy(dict_buf + 2, p, dlen);
+    dict_buf[2 + dlen] = '>'; dict_buf[3 + dlen] = '>';
+    NiroSpan dict = { (const uint8_t *)dict_buf, dlen + 4 };
+
+    /* Find EI marker; if uncompressed dims are known, jump past expected payload first */
+    size_t start_off = 0;
+    NiroSpan fv = {0};
+    bool has_f = niro_pdf_dict_get(dict, "F", &fv) || niro_pdf_dict_get(dict, "Filter", &fv);
+    if (!has_f) {
+        int64_t iw = 0, ih = 0, bpc = 8;
+        NiroSpan wv = {0}, hv = {0}, bv = {0}, csv = {0};
+        if ((niro_pdf_dict_get(dict, "W", &wv) || niro_pdf_dict_get(dict, "Width", &wv)) && niro_pdf_parse_int(wv, &iw, NULL) &&
+            (niro_pdf_dict_get(dict, "H", &hv) || niro_pdf_dict_get(dict, "Height", &hv)) && niro_pdf_parse_int(hv, &ih, NULL)) {
+            if (niro_pdf_dict_get(dict, "BPC", &bv) || niro_pdf_dict_get(dict, "BitsPerComponent", &bv))
+                niro_pdf_parse_int(bv, &bpc, NULL);
+            int comp = 3;
+            char csn[32] = {0};
+            if ((niro_pdf_dict_get(dict, "CS", &csv) || niro_pdf_dict_get(dict, "ColorSpace", &csv)) &&
+                niro_pdf_parse_name(csv, csn, sizeof(csn), NULL)) {
+                if (strcmp(csn, "G") == 0 || strcmp(csn, "DeviceGray") == 0) comp = 1;
+                else if (strcmp(csn, "CMYK") == 0 || strcmp(csn, "DeviceCMYK") == 0) comp = 4;
+            }
+            if (iw > 0 && ih > 0 && iw <= 8192 && ih <= 8192 && bpc == 8) {
+                size_t exp_sz = (size_t)iw * (size_t)ih * (size_t)comp;
+                if (data_start + exp_sz <= end) start_off = exp_sz;
+            }
+        }
+    }
+
+    const uint8_t *ei_pos = NULL;
+    for (const uint8_t *q = data_start + start_off; q + 2 <= end; q++) {
+        if (q[0] == 'E' && q[1] == 'I' &&
+            (q == data_start || is_ws_byte(q[-1])) &&
+            (q + 2 == end || is_ws_byte(q[2]))) {
+            ei_pos = q;
+            break;
+        }
+    }
+    if (!ei_pos) return false;
+    const uint8_t *data_end = ei_pos;
+    if (data_end > data_start && is_ws_byte(data_end[-1])) {
+        if (data_end - 2 >= data_start && data_end[-2] == '\r' && data_end[-1] == '\n') data_end -= 2;
+        else data_end -= 1;
+    }
+
+    NiroSpan raw = { data_start, (size_t)(data_end - data_start) };
+    s->ptr = ei_pos + 2;
+    s->len = (size_t)(end - (ei_pos + 2));
+    return nr_draw_inline_image(ctx, dict, raw);
+}
+
 static void exec_stream(NrCtx *ctx, const uint8_t *data, size_t len, const NrResMap *res, int depth) {
     if (depth > 8 || !data || len == 0 || ctx->bail) return;
     NiroSpan s = { data, len };
@@ -11,10 +93,11 @@ static void exec_stream(NrCtx *ctx, const uint8_t *data, size_t len, const NrRes
     while (!ctx->bail && pdf_cs_next_op(&s, args, 32, &argc, &os, &olen)) {
         NrGState *gs = &ctx->gs[ctx->gs_top];
 
-        /* Bail out cleanly on unsupported inline images */
+        /* Inline images (BI ... ID <raw> EI) */
         if (olen == 2 && os[0] == 'B' && os[1] == 'I') {
-            ctx->bail = true;
-            break;
+            if (!parse_and_draw_inline_image(ctx, &s)) { ctx->bail = true; break; }
+            argc = 0;
+            continue;
         }
 
         if (olen == 2 && os[0] == 's' && os[1] == 'h' && argc >= 1 && args[argc-1].kind == 1) {
@@ -25,9 +108,16 @@ static void exec_stream(NrCtx *ctx, const uint8_t *data, size_t len, const NrRes
             }
             if (shobj == 0 || !nr_draw_shading(ctx, shobj)) { ctx->bail = true; break; }
         } else if (olen == 1 && os[0] == 'q') {
-            if (ctx->gs_top < NR_MAX_GS_STACK - 1) { ctx->gs[ctx->gs_top + 1] = ctx->gs[ctx->gs_top]; ctx->gs_top++; }
+            if (ctx->gs_top < NR_MAX_GS_STACK - 1) {
+                ctx->gs[ctx->gs_top + 1] = ctx->gs[ctx->gs_top];
+                ctx->gs[ctx->gs_top + 1].owns_clip_mask = false;
+                ctx->gs_top++;
+            }
         } else if (olen == 1 && os[0] == 'Q') {
-            if (ctx->gs_top > 0) ctx->gs_top--;
+            if (ctx->gs_top > 0) {
+                nr_free_gs_clip(ctx, &ctx->gs[ctx->gs_top]);
+                ctx->gs_top--;
+            }
         } else if (olen == 2 && os[0] == 'c' && os[1] == 'm' && argc >= 6) {
             NrMat m = { args[argc-6].num, args[argc-5].num, args[argc-4].num, args[argc-3].num, args[argc-2].num, args[argc-1].num };
             gs->ctm = nr_mul(m, gs->ctm);
@@ -39,6 +129,24 @@ static void exec_stream(NrCtx *ctx, const uint8_t *data, size_t len, const NrRes
             }
         } else if (olen == 1 && os[0] == 'w' && argc >= 1) {
             gs->line_width = args[argc-1].num;
+        } else if (olen == 1 && os[0] == 'J' && argc >= 1) {
+            int cap = (int)lround(args[argc-1].num);
+            gs->line_cap = (uint8_t)((cap >= 0 && cap <= 2) ? cap : 0);
+        } else if (olen == 1 && os[0] == 'j' && argc >= 1) {
+            int join = (int)lround(args[argc-1].num);
+            gs->line_join = (uint8_t)((join >= 0 && join <= 2) ? join : 0);
+        } else if (olen == 1 && os[0] == 'M' && argc >= 1) {
+            if (args[argc-1].num > 0.0) gs->miter_limit = (float)args[argc-1].num;
+        } else if (olen == 1 && os[0] == 'd' && argc >= 2 && args[argc-2].kind == 4) {
+            NiroSpan ac = args[argc-2].span, el = {0};
+            uint8_t cnt = 0;
+            while (cnt < 8 && niro_pdf_array_next(&ac, &el)) {
+                double dv = 0.0;
+                if (!niro_pdf_parse_number(el, &dv, NULL)) break;
+                gs->dash_arr[cnt++] = (float)(dv > 0.0 ? dv : 0.0);
+            }
+            gs->dash_cnt = cnt;
+            gs->dash_phase = (float)args[argc-1].num;
         } else if (olen == 1 && os[0] == 'g' && argc >= 1) {
             uint8_t v = (uint8_t)lround(fmax(0.0, fmin(1.0, args[argc-1].num)) * 255.0);
             gs->fill = (NrColor){ v, v, v };
@@ -94,18 +202,8 @@ static void exec_stream(NrCtx *ctx, const uint8_t *data, size_t len, const NrRes
         } else if (olen == 2 && os[0] == 'W' && os[1] == '*') {
             ctx->clip_pending = true; ctx->clip_evenodd = true;
         } else if (olen == 1 && (os[0] == 'f' || os[0] == 'F' || os[0] == 'S' || os[0] == 's' || os[0] == 'B' || os[0] == 'b' || os[0] == 'n')) {
-            if (ctx->clip_pending && !ctx->dry_run && ctx->path_cnt >= 2) {
-                float lx = 1e9f, ly = 1e9f, rx = -1e9f, ry = -1e9f;
-                for (int i = 0; i < ctx->path_cnt; i++) {
-                    if (ctx->path_pts[i].x < lx) lx = ctx->path_pts[i].x;
-                    if (ctx->path_pts[i].y < ly) ly = ctx->path_pts[i].y;
-                    if (ctx->path_pts[i].x > rx) rx = ctx->path_pts[i].x;
-                    if (ctx->path_pts[i].y > ry) ry = ctx->path_pts[i].y;
-                }
-                if ((int)floorf(lx) > gs->clip_x0) gs->clip_x0 = (int)floorf(lx);
-                if ((int)floorf(ly) > gs->clip_y0) gs->clip_y0 = (int)floorf(ly);
-                if ((int)ceilf(rx) < gs->clip_x1)  gs->clip_x1 = (int)ceilf(rx);
-                if ((int)ceilf(ry) < gs->clip_y1)  gs->clip_y1 = (int)ceilf(ry);
+            if (ctx->clip_pending) {
+                nr_apply_clip_path(ctx, ctx->clip_evenodd);
                 ctx->clip_pending = false;
             }
             if (os[0] == 'f' || os[0] == 'F') nr_fill_current_path(ctx, false);
@@ -115,12 +213,15 @@ static void exec_stream(NrCtx *ctx, const uint8_t *data, size_t len, const NrRes
             else if (os[0] == 'b') { nr_path_close(ctx); nr_fill_current_path(ctx, false); nr_stroke_current_path(ctx); }
             nr_path_clear(ctx);
         } else if (olen == 2 && os[0] == 'f' && os[1] == '*') {
+            if (ctx->clip_pending) { nr_apply_clip_path(ctx, ctx->clip_evenodd); ctx->clip_pending = false; }
             nr_fill_current_path(ctx, true);
             nr_path_clear(ctx);
         } else if (olen == 2 && os[0] == 'B' && os[1] == '*') {
+            if (ctx->clip_pending) { nr_apply_clip_path(ctx, ctx->clip_evenodd); ctx->clip_pending = false; }
             nr_fill_current_path(ctx, true); nr_stroke_current_path(ctx);
             nr_path_clear(ctx);
         } else if (olen == 2 && os[0] == 'b' && os[1] == '*') {
+            if (ctx->clip_pending) { nr_apply_clip_path(ctx, ctx->clip_evenodd); ctx->clip_pending = false; }
             nr_path_close(ctx); nr_fill_current_path(ctx, true); nr_stroke_current_path(ctx);
             nr_path_clear(ctx);
         } else if (olen == 2 && os[0] == 'B' && os[1] == 'T') {
@@ -219,6 +320,7 @@ static void exec_stream(NrCtx *ctx, const uint8_t *data, size_t len, const NrRes
                             if (niro_core_decompress_stream(ctx->doc, dict, raw, &xd)) {
                                 if (ctx->gs_top < NR_MAX_GS_STACK - 1) {
                                     ctx->gs[ctx->gs_top + 1] = ctx->gs[ctx->gs_top];
+                                    ctx->gs[ctx->gs_top + 1].owns_clip_mask = false;
                                     ctx->gs_top++;
                                 }
                                 NiroSpan mv = {0};
@@ -234,10 +336,13 @@ static void exec_stream(NrCtx *ctx, const uint8_t *data, size_t len, const NrRes
                                 NrResMap f_res = *res;
                                 NiroSpan rv = {0}, rd = {0};
                                 if (niro_pdf_dict_get(dict, "Resources", &rv) && niro_core_resolve_val(ctx->doc, rv, &xrb, &rd)) {
-                                    nr_parse_res(ctx->doc, rd, &f_res);
+                                    nr_merge_res(ctx->doc, rd, &f_res);
                                 }
                                 exec_stream(ctx, xd.data, xd.len, &f_res, depth + 1);
-                                if (ctx->gs_top > 0) ctx->gs_top--;
+                                if (ctx->gs_top > 0) {
+                                    nr_free_gs_clip(ctx, &ctx->gs[ctx->gs_top]);
+                                    ctx->gs_top--;
+                                }
                             } else {
                                 ctx->bail = true;
                             }
@@ -334,14 +439,16 @@ static void render_page_annotations(NrCtx *ctx, const NrResMap *page_res) {
                 double sx = rw / bw, sy = rh / bh;
                 NrMat fit = { sx, 0, 0, sy, rx0 - bx0 * sx, ry0 - by0 * sy };
                 ctx->gs[ctx->gs_top + 1] = ctx->gs[ctx->gs_top];
+                ctx->gs[ctx->gs_top + 1].owns_clip_mask = false;
                 ctx->gs_top++;
                 ctx->gs[ctx->gs_top].ctm = nr_mul(nr_mul(fm, fit), ctx->gs[ctx->gs_top].ctm);
                 NrResMap a_res = *page_res;
                 NiroSpan rsv = {0}, rsd = {0};
                 if (niro_pdf_dict_get(sdict, "Resources", &rsv) && niro_core_resolve_val(ctx->doc, rsv, &rb, &rsd)) {
-                    nr_parse_res(ctx->doc, rsd, &a_res);
+                    nr_merge_res(ctx->doc, rsd, &a_res);
                 }
                 exec_stream(ctx, xd.data, xd.len, &a_res, 1);
+                nr_free_gs_clip(ctx, &ctx->gs[ctx->gs_top]);
                 ctx->gs_top--;
             }
             niro_buf_free(&sb2);
@@ -370,14 +477,16 @@ static void render_page_annotations(NrCtx *ctx, const NrResMap *page_res) {
             double sx = rw / bw, sy = rh / bh;
             NrMat fit = { sx, 0, 0, sy, rx0 - bx0 * sx, ry0 - by0 * sy };
             ctx->gs[ctx->gs_top + 1] = ctx->gs[ctx->gs_top];
+            ctx->gs[ctx->gs_top + 1].owns_clip_mask = false;
             ctx->gs_top++;
             ctx->gs[ctx->gs_top].ctm = nr_mul(nr_mul(fm, fit), ctx->gs[ctx->gs_top].ctm);
             NrResMap a_res = *page_res;
             NiroSpan rsv = {0}, rsd = {0};
             if (niro_pdf_dict_get(sdict, "Resources", &rsv) && niro_core_resolve_val(ctx->doc, rsv, &rb, &rsd)) {
-                nr_parse_res(ctx->doc, rsd, &a_res);
+                nr_merge_res(ctx->doc, rsd, &a_res);
             }
             exec_stream(ctx, xd.data, xd.len, &a_res, 1);
+            nr_free_gs_clip(ctx, &ctx->gs[ctx->gs_top]);
             ctx->gs_top--;
         }
     }
@@ -451,6 +560,7 @@ NiroRenderStatus niro_render_page_to_bgra(
     ctx.gs[0].ctm = ctx.base_mat;
     ctx.gs[0].fill_alpha = 255;
     ctx.gs[0].stroke_alpha = 255;
+    ctx.gs[0].miter_limit = 10.0f;
     ctx.gs[0].line_width = 1.0;
     ctx.gs[0].horiz_scale = 1.0;
     ctx.gs[0].clip_x0 = 0;
@@ -475,6 +585,8 @@ NiroRenderStatus niro_render_page_to_bgra(
         exec_stream(&ctx, rs->content_buf.data, rs->content_buf.len, &res, 0);
     }
     if (!ctx.bail) render_page_annotations(&ctx, &res);
+    for (int i = ctx.gs_top; i >= 0; i--) nr_free_gs_clip(&ctx, &ctx.gs[i]);
+    nr_path_free(&ctx);
     return ctx.bail ? NIRO_RENDER_NEEDS_FALLBACK : NIRO_RENDER_OK;
 }
 
@@ -509,6 +621,7 @@ NiroRenderStatus niro_render_compute_ink_bbox(
     ctx.gs[0].ctm = (NrMat){ 1, 0, 0, -1, -pi.crop_box.x0, pi.crop_box.y1 };
     ctx.gs[0].fill_alpha = 255;
     ctx.gs[0].stroke_alpha = 255;
+    ctx.gs[0].miter_limit = 10.0f;
     ctx.gs[0].line_width = 1.0;
     ctx.gs[0].horiz_scale = 1.0;
     ctx.tm = nr_id();
@@ -518,6 +631,8 @@ NiroRenderStatus niro_render_compute_ink_bbox(
         exec_stream(&ctx, rs->content_buf.data, rs->content_buf.len, &res, 0);
     }
     if (!ctx.bail) render_page_annotations(&ctx, &res);
+    for (int i = ctx.gs_top; i >= 0; i--) nr_free_gs_clip(&ctx, &ctx.gs[i]);
+    nr_path_free(&ctx);
     if (ctx.bail || !ctx.has_ink) return NIRO_RENDER_NEEDS_FALLBACK;
     *out_ink = ctx.ink;
     return NIRO_RENDER_OK;

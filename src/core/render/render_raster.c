@@ -62,8 +62,7 @@ bool nr_apply_extgstate(const NiroCoreDoc *doc, uint32_t obj_num, HANDLE heap, N
     return safe;
 }
 
-static void parse_nr_subdict(const NiroCoreDoc *doc, NiroSpan res_dict, const char *key, NrResEntry *out, int *out_cnt, int max_cnt) {
-    *out_cnt = 0;
+static void merge_nr_subdict(const NiroCoreDoc *doc, NiroSpan res_dict, const char *key, NrResEntry *out, int *out_cnt, int max_cnt) {
     NiroBuf tmp = {0};
     NiroSpan v = {0}, sub = {0};
     if (!niro_pdf_dict_get(res_dict, key, &v) || !niro_core_resolve_val(doc, v, &tmp, &sub)) {
@@ -73,7 +72,7 @@ static void parse_nr_subdict(const NiroCoreDoc *doc, NiroSpan res_dict, const ch
     NiroSpan p = niro_pdf_skip_ws(sub);
     if (p.len >= 4 && p.ptr[0] == '<' && p.ptr[1] == '<') {
         p.ptr += 2; p.len -= 2;
-        while (p.len > 0 && *out_cnt < max_cnt) {
+        while (p.len > 0) {
             p = niro_pdf_skip_ws(p);
             if (p.len >= 2 && p.ptr[0] == '>' && p.ptr[1] == '>') break;
             char k[32]; NiroSpan ak = p;
@@ -81,9 +80,17 @@ static void parse_nr_subdict(const NiroCoreDoc *doc, NiroSpan res_dict, const ch
             NiroSpan ve = niro_pdf_skip_value(ak);
             uint32_t o = 0, g = 0;
             if (niro_pdf_parse_ref((NiroSpan){ ak.ptr, (size_t)(ve.ptr - ak.ptr) }, &o, &g, NULL)) {
-                strncpy_s(out[*out_cnt].name, 32, k, _TRUNCATE);
-                out[*out_cnt].obj_num = o;
-                (*out_cnt)++;
+                int existing = -1;
+                for (int i = 0; i < *out_cnt; i++) {
+                    if (strcmp(out[i].name, k) == 0) { existing = i; break; }
+                }
+                if (existing >= 0) {
+                    out[existing].obj_num = o;
+                } else if (*out_cnt < max_cnt) {
+                    strncpy_s(out[*out_cnt].name, 32, k, _TRUNCATE);
+                    out[*out_cnt].obj_num = o;
+                    (*out_cnt)++;
+                }
             }
             p = ve;
         }
@@ -91,17 +98,17 @@ static void parse_nr_subdict(const NiroCoreDoc *doc, NiroSpan res_dict, const ch
     niro_buf_free(&tmp);
 }
 
+void nr_merge_res(const NiroCoreDoc *doc, NiroSpan res_dict, NrResMap *map) {
+    if (!res_dict.ptr || res_dict.len < 4) return;
+    merge_nr_subdict(doc, res_dict, "Font", map->fonts, &map->font_cnt, 64);
+    merge_nr_subdict(doc, res_dict, "XObject", map->xobjs, &map->xobj_cnt, 64);
+    merge_nr_subdict(doc, res_dict, "ExtGState", map->gs, &map->gs_cnt, 32);
+    merge_nr_subdict(doc, res_dict, "Shading", map->shadings, &map->shading_cnt, 32);
+}
+
 void nr_parse_res(const NiroCoreDoc *doc, NiroSpan res_dict, NrResMap *map) {
     memset(map, 0, sizeof(*map));
-    if (!res_dict.ptr || res_dict.len < 4) return;
-    NiroSpan tmp = {0};
-    if (niro_pdf_dict_get(res_dict, "Pattern", &tmp) || niro_pdf_dict_get(res_dict, "Shading", &tmp)) {
-        /* Note: only bail if actually invoked via sh/Pattern operator */
-    }
-    parse_nr_subdict(doc, res_dict, "Font", map->fonts, &map->font_cnt, 64);
-    parse_nr_subdict(doc, res_dict, "XObject", map->xobjs, &map->xobj_cnt, 64);
-    parse_nr_subdict(doc, res_dict, "ExtGState", map->gs, &map->gs_cnt, 32);
-    parse_nr_subdict(doc, res_dict, "Shading", map->shadings, &map->shading_cnt, 32);
+    nr_merge_res(doc, res_dict, map);
 }
 
 uint32_t nr_find_res(const NrResEntry *arr, int cnt, const char *name) {
@@ -130,13 +137,58 @@ void nr_expand_ink(NrCtx *ctx, double px0, double py0, double px1, double py1) {
     }
 }
 
+static bool ensure_path_cap(NrCtx *ctx, int need_pts, int need_sp) {
+    HANDLE heap = ctx->rs->ft_heap;
+    if (need_pts > ctx->path_cap) {
+        if (need_pts > NR_MAX_PATH_PTS_CAP) return false;
+        int ncap = ctx->path_cap ? ctx->path_cap * 2 : 1024;
+        while (ncap < need_pts) ncap *= 2;
+        if (ncap > NR_MAX_PATH_PTS_CAP) ncap = NR_MAX_PATH_PTS_CAP;
+        NrPt *np = (NrPt *)(ctx->path_pts ? HeapReAlloc(heap, 0, ctx->path_pts, (SIZE_T)ncap * sizeof(NrPt))
+                                          : HeapAlloc(heap, 0, (SIZE_T)ncap * sizeof(NrPt)));
+        if (!np) return false;
+        ctx->path_pts = np;
+        ctx->path_cap = ncap;
+    }
+    if (need_sp > ctx->sp_cap) {
+        if (need_sp > NR_MAX_SUBPATHS_CAP) return false;
+        int ncap = ctx->sp_cap ? ctx->sp_cap * 2 : 128;
+        while (ncap < need_sp) ncap *= 2;
+        if (ncap > NR_MAX_SUBPATHS_CAP) ncap = NR_MAX_SUBPATHS_CAP;
+        NrSubpath *ns = (NrSubpath *)(ctx->subpaths ? HeapReAlloc(heap, 0, ctx->subpaths, (SIZE_T)ncap * sizeof(NrSubpath))
+                                                    : HeapAlloc(heap, 0, (SIZE_T)ncap * sizeof(NrSubpath)));
+        if (!ns) return false;
+        ctx->subpaths = ns;
+        ctx->sp_cap = ncap;
+    }
+    return true;
+}
+
 void nr_path_clear(NrCtx *ctx) {
     ctx->path_cnt = 0;
     ctx->sp_cnt = 0;
 }
 
+void nr_path_free(NrCtx *ctx) {
+    if (!ctx || !ctx->rs || !ctx->rs->ft_heap) return;
+    if (ctx->path_pts) { HeapFree(ctx->rs->ft_heap, 0, ctx->path_pts); ctx->path_pts = NULL; }
+    if (ctx->subpaths) { HeapFree(ctx->rs->ft_heap, 0, ctx->subpaths); ctx->subpaths = NULL; }
+    ctx->path_cnt = ctx->path_cap = 0;
+    ctx->sp_cnt = ctx->sp_cap = 0;
+}
+
+void nr_free_gs_clip(NrCtx *ctx, NrGState *gs) {
+    if (!ctx || !gs) return;
+    if (gs->owns_clip_mask && gs->clip_mask && ctx->rs && ctx->rs->ft_heap) {
+        HeapFree(ctx->rs->ft_heap, 0, gs->clip_mask);
+    }
+    gs->clip_mask = NULL;
+    gs->owns_clip_mask = false;
+    gs->clip_mask_w = gs->clip_mask_h = 0;
+}
+
 void nr_path_moveto(NrCtx *ctx, double x, double y) {
-    if (ctx->sp_cnt >= NR_MAX_SUBPATHS || ctx->path_cnt >= NR_MAX_PATH_PTS) return;
+    if (!ensure_path_cap(ctx, ctx->path_cnt + 1, ctx->sp_cnt + 1)) return;
     double ox, oy;
     nr_pt(ctx->gs[ctx->gs_top].ctm, x, y, &ox, &oy);
     ctx->subpaths[ctx->sp_cnt].start = ctx->path_cnt;
@@ -149,7 +201,7 @@ void nr_path_moveto(NrCtx *ctx, double x, double y) {
 }
 
 static void path_lineto_dev(NrCtx *ctx, double ox, double oy) {
-    if (ctx->sp_cnt <= 0 || ctx->path_cnt >= NR_MAX_PATH_PTS) return;
+    if (ctx->sp_cnt <= 0 || !ensure_path_cap(ctx, ctx->path_cnt + 1, ctx->sp_cnt)) return;
     ctx->path_pts[ctx->path_cnt++] = (NrPt){ (float)ox, (float)oy };
     ctx->subpaths[ctx->sp_cnt - 1].count++;
 }
@@ -185,43 +237,17 @@ void nr_path_close(NrCtx *ctx) {
     ctx->subpaths[ctx->sp_cnt - 1].closed = true;
 }
 
-void nr_fill_current_path(NrCtx *ctx, bool even_odd) {
-    if (ctx->sp_cnt <= 0) return;
+static void rasterize_path_cb(NrCtx *ctx, bool even_odd, int x0, int y0, int x1, int y1,
+                              uint8_t *out_mask, int mask_x0, int mask_y0, int mask_w) {
     NrGState *gs = &ctx->gs[ctx->gs_top];
-
-    float min_x = 1e9f, min_y = 1e9f, max_x = -1e9f, max_y = -1e9f;
-    for (int i = 0; i < ctx->path_cnt; i++) {
-        if (ctx->path_pts[i].x < min_x) min_x = ctx->path_pts[i].x;
-        if (ctx->path_pts[i].y < min_y) min_y = ctx->path_pts[i].y;
-        if (ctx->path_pts[i].x > max_x) max_x = ctx->path_pts[i].x;
-        if (ctx->path_pts[i].y > max_y) max_y = ctx->path_pts[i].y;
-    }
-    if (ctx->dry_run) {
-        /* Ignore full-page background fills when computing auto-crop ink bbox */
-        double cw = ctx->crop.x1 - ctx->crop.x0;
-        double ch = ctx->crop.y1 - ctx->crop.y0;
-        if (!((max_x - min_x) >= cw * 0.92 && (max_y - min_y) >= ch * 0.92)) {
-            nr_expand_ink(ctx, min_x, min_y, max_x, max_y);
-        }
-        return;
-    }
-
-    int y0 = (int)floorf(min_y);
-    int y1 = (int)ceilf(max_y);
-    if (y0 < gs->clip_y0) y0 = gs->clip_y0;
-    if (y1 > gs->clip_y1) y1 = gs->clip_y1;
-    if (y0 >= y1) return;
-
-    int x0 = (int)floorf(min_x);
-    int x1 = (int)ceilf(max_x);
-    if (x0 < gs->clip_x0) x0 = gs->clip_x0;
-    if (x1 > gs->clip_x1) x1 = gs->clip_x1;
-    if (x0 >= x1) return;
-
-    /* 4x vertical supersampling in 256-pixel stack tiles (0 heap allocs) */
-    float xs[256];
-    int dirs[256];
+    float xs_stack[256];
+    int dirs_stack[256];
+    float *xs = xs_stack;
+    int *dirs = dirs_stack;
+    int xcap = 256;
+    bool dyn_x = false;
     uint8_t cov[256];
+
     for (int y = y0; y < y1; y++) {
         for (int tx0 = x0; tx0 < x1; tx0 += 256) {
             int tx1 = tx0 + 256;
@@ -243,11 +269,21 @@ void nr_fill_current_path(NrCtx *ctx, bool even_odd) {
                         if ((a.y <= sy && b.y > sy) || (b.y <= sy && a.y > sy)) {
                             float t = (sy - a.y) / (b.y - a.y);
                             float ix = a.x + t * (b.x - a.x);
-                            if (nx < 256) {
-                                xs[nx] = ix;
-                                dirs[nx] = (b.y > a.y) ? 1 : -1;
-                                nx++;
+                            if (nx >= xcap && xcap < 16384) {
+                                int ncap = xcap * 2;
+                                float *nxp = (float *)HeapAlloc(ctx->rs->ft_heap, 0, (SIZE_T)ncap * sizeof(float));
+                                int *ndp = nxp ? (int *)HeapAlloc(ctx->rs->ft_heap, 0, (SIZE_T)ncap * sizeof(int)) : NULL;
+                                if (nxp && ndp) {
+                                    memcpy(nxp, xs, (size_t)nx * sizeof(float));
+                                    memcpy(ndp, dirs, (size_t)nx * sizeof(int));
+                                    if (dyn_x) { HeapFree(ctx->rs->ft_heap, 0, xs); HeapFree(ctx->rs->ft_heap, 0, dirs); }
+                                    xs = nxp; dirs = ndp; xcap = ncap; dyn_x = true;
+                                } else {
+                                    if (nxp) HeapFree(ctx->rs->ft_heap, 0, nxp);
+                                    if (ndp) HeapFree(ctx->rs->ft_heap, 0, ndp);
+                                }
                             }
+                            if (nx < xcap) { xs[nx] = ix; dirs[nx] = (b.y > a.y) ? 1 : -1; nx++; }
                         }
                     }
                 }
@@ -258,10 +294,8 @@ void nr_fill_current_path(NrCtx *ctx, bool even_odd) {
                 }
                 if (even_odd) {
                     for (int i = 0; i + 1 < nx; i += 2) {
-                        int lx = (int)floorf(xs[i] + 0.5f);
-                        int rx = (int)floorf(xs[i + 1] + 0.5f);
-                        if (lx < tx0) lx = tx0;
-                        if (rx > tx1) rx = tx1;
+                        int lx = (int)floorf(xs[i] + 0.5f), rx = (int)floorf(xs[i + 1] + 0.5f);
+                        if (lx < tx0) lx = tx0; if (rx > tx1) rx = tx1;
                         if (lx < rx) any_hit = true;
                         for (int px = lx; px < rx; px++) cov[px - tx0]++;
                     }
@@ -270,10 +304,8 @@ void nr_fill_current_path(NrCtx *ctx, bool even_odd) {
                     for (int i = 0; i + 1 < nx; i++) {
                         wind += dirs[i];
                         if (wind != 0) {
-                            int lx = (int)floorf(xs[i] + 0.5f);
-                            int rx = (int)floorf(xs[i + 1] + 0.5f);
-                            if (lx < tx0) lx = tx0;
-                            if (rx > tx1) rx = tx1;
+                            int lx = (int)floorf(xs[i] + 0.5f), rx = (int)floorf(xs[i + 1] + 0.5f);
+                            if (lx < tx0) lx = tx0; if (rx > tx1) rx = tx1;
                             if (lx < rx) any_hit = true;
                             for (int px = lx; px < rx; px++) cov[px - tx0]++;
                         }
@@ -281,15 +313,122 @@ void nr_fill_current_path(NrCtx *ctx, bool even_odd) {
                 }
             }
             if (!any_hit) continue;
-            uint32_t fa = (uint32_t)gs->fill_alpha;
-            for (int i = 0; i < tw; i++) {
-                uint8_t c = cov[i];
-                if (c == 0) continue;
-                uint8_t a = (c == 4) ? gs->fill_alpha : (uint8_t)(((uint32_t)c * fa + 2u) / 4u);
-                nr_blend_px_bgra(ctx->bits, ctx->buf_w, ctx->buf_h, tx0 + i, y, gs->fill.r, gs->fill.g, gs->fill.b, a);
+            if (out_mask) {
+                uint8_t *mrow = out_mask + (size_t)(y - mask_y0) * (size_t)mask_w + (size_t)(tx0 - mask_x0);
+                for (int i = 0; i < tw; i++) {
+                    if (cov[i] > 0) mrow[i] = (cov[i] == 4) ? 255 : (uint8_t)((cov[i] * 255u + 2u) / 4u);
+                }
+            } else {
+                uint32_t fa = (uint32_t)gs->fill_alpha;
+                for (int i = 0; i < tw; i++) {
+                    uint8_t c = cov[i];
+                    if (c == 0) continue;
+                    uint8_t a = (c == 4) ? gs->fill_alpha : (uint8_t)(((uint32_t)c * fa + 2u) / 4u);
+                    nr_blend_px_clipped(ctx, tx0 + i, y, gs->fill.r, gs->fill.g, gs->fill.b, a, 255);
+                }
             }
         }
     }
+    if (dyn_x) {
+        HeapFree(ctx->rs->ft_heap, 0, xs);
+        HeapFree(ctx->rs->ft_heap, 0, dirs);
+    }
+}
+
+static bool is_axis_aligned_rect(const NrCtx *ctx) {
+    if (ctx->sp_cnt != 1 || ctx->subpaths[0].count < 4 || ctx->subpaths[0].count > 5) return false;
+    int n = ctx->subpaths[0].count;
+    float min_x = 1e9f, min_y = 1e9f, max_x = -1e9f, max_y = -1e9f;
+    for (int i = 0; i < n; i++) {
+        NrPt p = ctx->path_pts[ctx->subpaths[0].start + i];
+        if (p.x < min_x) min_x = p.x; if (p.y < min_y) min_y = p.y;
+        if (p.x > max_x) max_x = p.x; if (p.y > max_y) max_y = p.y;
+    }
+    for (int i = 0; i < n; i++) {
+        NrPt p = ctx->path_pts[ctx->subpaths[0].start + i];
+        bool on_x = (fabsf(p.x - min_x) < 0.1f || fabsf(p.x - max_x) < 0.1f);
+        bool on_y = (fabsf(p.y - min_y) < 0.1f || fabsf(p.y - max_y) < 0.1f);
+        if (!on_x || !on_y) return false;
+    }
+    return true;
+}
+
+void nr_apply_clip_path(NrCtx *ctx, bool even_odd) {
+    if (!ctx || ctx->dry_run || ctx->path_cnt < 2) return;
+    NrGState *gs = &ctx->gs[ctx->gs_top];
+    float lx = 1e9f, ly = 1e9f, rx = -1e9f, ry = -1e9f;
+    for (int i = 0; i < ctx->path_cnt; i++) {
+        if (ctx->path_pts[i].x < lx) lx = ctx->path_pts[i].x;
+        if (ctx->path_pts[i].y < ly) ly = ctx->path_pts[i].y;
+        if (ctx->path_pts[i].x > rx) rx = ctx->path_pts[i].x;
+        if (ctx->path_pts[i].y > ry) ry = ctx->path_pts[i].y;
+    }
+    if ((int)floorf(lx) > gs->clip_x0) gs->clip_x0 = (int)floorf(lx);
+    if ((int)floorf(ly) > gs->clip_y0) gs->clip_y0 = (int)floorf(ly);
+    if ((int)ceilf(rx) < gs->clip_x1)  gs->clip_x1 = (int)ceilf(rx);
+    if ((int)ceilf(ry) < gs->clip_y1)  gs->clip_y1 = (int)ceilf(ry);
+    if (gs->clip_x0 >= gs->clip_x1 || gs->clip_y0 >= gs->clip_y1) return;
+
+    if (is_axis_aligned_rect(ctx)) return; /* fast path: zero allocation */
+
+    int mw = gs->clip_x1 - gs->clip_x0;
+    int mh = gs->clip_y1 - gs->clip_y0;
+    size_t msz = (size_t)mw * (size_t)mh;
+    if (msz == 0 || msz > (16u * 1024u * 1024u)) return;
+    uint8_t *nmask = (uint8_t *)HeapAlloc(ctx->rs->ft_heap, HEAP_ZERO_MEMORY, msz);
+    if (!nmask) return;
+    rasterize_path_cb(ctx, even_odd, gs->clip_x0, gs->clip_y0, gs->clip_x1, gs->clip_y1,
+                      nmask, gs->clip_x0, gs->clip_y0, mw);
+    if (gs->clip_mask) {
+        /* Multiply with parent mask */
+        for (int y = 0; y < mh; y++) {
+            int py = gs->clip_y0 + y - gs->clip_mask_y0;
+            for (int x = 0; x < mw; x++) {
+                int px = gs->clip_x0 + x - gs->clip_mask_x0;
+                uint8_t pm = (px >= 0 && py >= 0 && px < gs->clip_mask_w && py < gs->clip_mask_h)
+                    ? gs->clip_mask[(size_t)py * (size_t)gs->clip_mask_w + (size_t)px] : 0;
+                nmask[(size_t)y * (size_t)mw + (size_t)x] =
+                    (uint8_t)(((uint32_t)nmask[(size_t)y * (size_t)mw + (size_t)x] * pm + 127u) / 255u);
+            }
+        }
+        nr_free_gs_clip(ctx, gs);
+    }
+    gs->clip_mask = nmask;
+    gs->clip_mask_x0 = gs->clip_x0;
+    gs->clip_mask_y0 = gs->clip_y0;
+    gs->clip_mask_w = mw;
+    gs->clip_mask_h = mh;
+    gs->owns_clip_mask = true;
+}
+
+void nr_fill_current_path(NrCtx *ctx, bool even_odd) {
+    if (ctx->sp_cnt <= 0) return;
+    NrGState *gs = &ctx->gs[ctx->gs_top];
+
+    float min_x = 1e9f, min_y = 1e9f, max_x = -1e9f, max_y = -1e9f;
+    for (int i = 0; i < ctx->path_cnt; i++) {
+        if (ctx->path_pts[i].x < min_x) min_x = ctx->path_pts[i].x;
+        if (ctx->path_pts[i].y < min_y) min_y = ctx->path_pts[i].y;
+        if (ctx->path_pts[i].x > max_x) max_x = ctx->path_pts[i].x;
+        if (ctx->path_pts[i].y > max_y) max_y = ctx->path_pts[i].y;
+    }
+    if (ctx->dry_run) {
+        double cw = ctx->crop.x1 - ctx->crop.x0;
+        double ch = ctx->crop.y1 - ctx->crop.y0;
+        if (!((max_x - min_x) >= cw * 0.92 && (max_y - min_y) >= ch * 0.92)) {
+            nr_expand_ink(ctx, min_x, min_y, max_x, max_y);
+        }
+        return;
+    }
+
+    int y0 = (int)floorf(min_y), y1 = (int)ceilf(max_y);
+    int x0 = (int)floorf(min_x), x1 = (int)ceilf(max_x);
+    if (y0 < gs->clip_y0) y0 = gs->clip_y0;
+    if (y1 > gs->clip_y1) y1 = gs->clip_y1;
+    if (x0 < gs->clip_x0) x0 = gs->clip_x0;
+    if (x1 > gs->clip_x1) x1 = gs->clip_x1;
+    if (y0 >= y1 || x0 >= x1) return;
+    rasterize_path_cb(ctx, even_odd, x0, y0, x1, y1, NULL, 0, 0, 0);
 }
 
 static void draw_thick_segment(NrCtx *ctx, float x0, float y0, float x1, float y1, float lw, NrColor col) {
@@ -315,6 +454,7 @@ static void draw_thick_segment(NrCtx *ctx, float x0, float y0, float x1, float y
         for (int x = bx0; x < bx1; x++) {
             float px = (float)x + 0.5f;
             float t = ((px - x0) * dx + (py - y0) * dy) * inv_len2;
+            if (gs->line_cap == 0 && (t < 0.0f || t > 1.0f)) continue; /* butt cap */
             if (t < 0.0f) t = 0.0f; else if (t > 1.0f) t = 1.0f;
             float cx = x0 + t * dx, cy = y0 + t * dy;
             float d = sqrtf((px - cx) * (px - cx) + (py - cy) * (py - cy));
@@ -323,7 +463,7 @@ static void draw_thick_segment(NrCtx *ctx, float x0, float y0, float x1, float y
                 if (cov > 1.0f) cov = 1.0f;
                 uint32_t ca = (uint32_t)lroundf(cov * 255.0f);
                 uint8_t a = (uint8_t)((ca * (uint32_t)gs->stroke_alpha + 127u) / 255u);
-                nr_blend_px_bgra(ctx->bits, ctx->buf_w, ctx->buf_h, x, y, col.r, col.g, col.b, a);
+                nr_blend_px_clipped(ctx, x, y, col.r, col.g, col.b, a, 255);
             }
         }
     }
@@ -332,17 +472,56 @@ static void draw_thick_segment(NrCtx *ctx, float x0, float y0, float x1, float y
 void nr_stroke_current_path(NrCtx *ctx) {
     NrGState *gs = &ctx->gs[ctx->gs_top];
     double sx = sqrt(gs->ctm.a * gs->ctm.a + gs->ctm.b * gs->ctm.b);
-    float lw = (float)(gs->line_width * (sx > 0.01 ? sx : 1.0));
+    float scale = (float)(sx > 0.01 ? sx : 1.0);
+    float lw = (float)(gs->line_width * scale);
     if (lw < 0.6f) lw = 0.6f;
+
+    float total_dash = 0.0f;
+    if (gs->dash_cnt > 0) {
+        for (int di = 0; di < gs->dash_cnt; di++) total_dash += gs->dash_arr[di] * scale;
+    }
 
     for (int si = 0; si < ctx->sp_cnt; si++) {
         NrSubpath sp = ctx->subpaths[si];
         int segs = sp.closed ? sp.count : (sp.count - 1);
+        float dash_pos = gs->dash_phase * scale;
+        int dash_idx = 0;
+        if (total_dash > 0.5f) {
+            dash_pos = fmodf(dash_pos, total_dash);
+            if (dash_pos < 0.0f) dash_pos += total_dash;
+            while (dash_idx < gs->dash_cnt && dash_pos >= gs->dash_arr[dash_idx] * scale) {
+                dash_pos -= gs->dash_arr[dash_idx] * scale;
+                dash_idx++;
+            }
+            if (dash_idx >= gs->dash_cnt) dash_idx = 0;
+        }
         for (int k = 0; k < segs; k++) {
             NrPt a = ctx->path_pts[sp.start + k];
             NrPt b = ctx->path_pts[sp.start + ((k + 1) % sp.count)];
-            if (ctx->dry_run) nr_expand_ink(ctx, a.x, a.y, b.x, b.y);
-            else draw_thick_segment(ctx, a.x, a.y, b.x, b.y, lw, gs->stroke);
+            if (ctx->dry_run) { nr_expand_ink(ctx, a.x, a.y, b.x, b.y); continue; }
+            if (total_dash <= 0.5f) {
+                draw_thick_segment(ctx, a.x, a.y, b.x, b.y, lw, gs->stroke);
+            } else {
+                float dx = b.x - a.x, dy = b.y - a.y;
+                float slen = sqrtf(dx * dx + dy * dy);
+                float walked = 0.0f;
+                int guard = 0;
+                while (walked < slen && guard++ < 4096) {
+                    float dlen = gs->dash_arr[dash_idx] * scale - dash_pos;
+                    if (dlen <= 0.01f) { dash_idx = (dash_idx + 1) % gs->dash_cnt; dash_pos = 0.0f; continue; }
+                    float step = (walked + dlen > slen) ? (slen - walked) : dlen;
+                    if ((dash_idx & 1) == 0) {
+                        float t0 = walked / slen, t1 = (walked + step) / slen;
+                        draw_thick_segment(ctx, a.x + dx * t0, a.y + dy * t0, a.x + dx * t1, a.y + dy * t1, lw, gs->stroke);
+                    }
+                    walked += step;
+                    dash_pos += step;
+                    if (dash_pos >= gs->dash_arr[dash_idx] * scale - 0.001f) {
+                        dash_idx = (dash_idx + 1) % gs->dash_cnt;
+                        dash_pos = 0.0f;
+                    }
+                }
+            }
         }
     }
 }
@@ -425,7 +604,7 @@ static void render_glyph_code(NrCtx *ctx, uint32_t code, bool is_space_code) {
             uint8_t a = src[col_i];
             if (a > 0) {
                 if (text_alpha < 255u) a = (uint8_t)(((uint32_t)a * text_alpha + 127u) / 255u);
-                nr_blend_px_bgra(ctx->bits, ctx->buf_w, ctx->buf_h, dx, dy, col.r, col.g, col.b, a);
+                nr_blend_px_clipped(ctx, dx, dy, col.r, col.g, col.b, a, 255);
             }
         }
     }

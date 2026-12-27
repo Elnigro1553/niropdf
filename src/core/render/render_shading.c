@@ -273,7 +273,7 @@ bool nr_draw_shading(NrCtx *ctx, uint32_t sh_obj) {
             int idx = (int)lround(s * 255.0);
             if (idx < 0) idx = 0; else if (idx > 255) idx = 255;
             NrColor c = lut[idx];
-            nr_blend_px_bgra(ctx->bits, ctx->buf_w, ctx->buf_h, x, y, c.r, c.g, c.b, fa);
+            nr_blend_px_clipped(ctx, x, y, c.r, c.g, c.b, fa, 255);
         }
     }
     ok = true;
