@@ -330,11 +330,50 @@ int run_selftest(void) {
         search_client_start(sc, eng, L"nino", 0, false);
         search_client_wait(sc);
         int32_t m_nino_plain = search_client_match_count(sc);
+
+        /* Verify wrapped search (start_page=1 -> [p.1, p.2, p.0]) renders yellow highlight pixels on p.0 */
+        bool hl_yellow_ok = false;
+        search_client_start(sc, eng, L"jesus", 1, false);
+        search_client_wait(sc);
+        int32_t wmc = 0;
+        const SearchMatch *wm = search_client_lock_matches(sc, &wmc);
+        if (wm && wmc == 2) {
+            ViewportLayout hvp;
+            viewport_init(&hvp, pc, pw, ph);
+            BITMAPINFO bmi; memset(&bmi, 0, sizeof(bmi));
+            bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+            bmi.bmiHeader.biWidth = 512;
+            bmi.bmiHeader.biHeight = -512;
+            bmi.bmiHeader.biPlanes = 1;
+            bmi.bmiHeader.biBitCount = 32;
+            bmi.bmiHeader.biCompression = BI_RGB;
+            void *hbits = NULL;
+            HDC hsdc = GetDC(NULL);
+            HBITMAP hbmp = CreateDIBSection(hsdc, &bmi, DIB_RGB_COLORS, &hbits, NULL, 0);
+            HDC hmdc = CreateCompatibleDC(hsdc);
+            if (hbmp && hbits && hmdc) {
+                SelectObject(hmdc, hbmp);
+                pdf_engine_paint_single_page(eng, hmdc, 0, 512, 512, &hvp, 0, 0, 0, 0.8, THEME_LIGHT, wm, wmc, 1, NULL);
+                const uint8_t *px = (const uint8_t *)hbits;
+                int yellow_px = 0;
+                for (int i = 0; i < 512 * 512; i++) {
+                    uint8_t b = px[i * 4 + 0], g = px[i * 4 + 1], r = px[i * 4 + 2];
+                    if (r > 220 && g > 170 && b < 160) yellow_px++;
+                }
+                hl_yellow_ok = (yellow_px > 20);
+            }
+            if (hmdc) DeleteDC(hmdc);
+            if (hbmp) DeleteObject(hbmp);
+            ReleaseDC(NULL, hsdc);
+            viewport_free(&hvp);
+        }
+        search_client_unlock_matches(sc);
         search_client_destroy(sc);
 
         ST_CHECK(m_jesus == 2 && m_nino_tilde == 1 && m_nino_plain == 1,
                  "accent-insensitive search (jesus=2) respecting ñ (niño=1, nino=1)");
         ST_CHECK(snip_ok, "search context snippets non-empty with valid highlight bounds");
+        ST_CHECK(hl_yellow_ok, "wrapped search renders yellow highlight pixels on target page");
 
         /* Char hit-test & text copy */
         int32_t cidx = pdf_engine_hit_test_char(eng, 0, 55.0f, 98.0f, 30.0f);

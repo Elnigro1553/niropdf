@@ -580,16 +580,6 @@ const struct NiroCoreDoc *pdf_engine_get_nirocore(const PdfEngineState *eng) {
 
 /* --- Highlight & selection overlays --- */
 
-static int32_t find_first_match_for_page(const SearchMatch *matches, int32_t count, int32_t page_index) {
-    int32_t lo = 0, hi = count;
-    while (lo < hi) {
-        int32_t mid = lo + (hi - lo) / 2;
-        if (matches[mid].page_index < page_index) lo = mid + 1;
-        else hi = mid;
-    }
-    return lo;
-}
-
 static void draw_overlays_on_band(
     PdfEngineState *eng,
     int32_t pidx,
@@ -623,19 +613,27 @@ static void draw_overlays_on_band(
     }
 
     if (matches && match_count > 0) {
-        int32_t ms = find_first_match_for_page(matches, match_count, pidx);
-        for (int32_t mi = ms; mi < match_count && matches[mi].page_index == pidx; mi++) {
+        /* Linear scan works for ANY wrap-around order [start..N-1, 0..start-1] */
+        for (int32_t mi = 0; mi < match_count; mi++) {
+            if (matches[mi].page_index != pidx) continue;
             NiroRectF mr = { matches[mi].x0, matches[mi].y0, matches[mi].x1, matches[mi].y1 };
             NiroRectF pr = geo_rect(mr, ctm);
-            int hx0 = (int)floorf(pr.x0), hy0 = (int)floorf(pr.y0);
-            int hx1 = (int)ceilf(pr.x1),  hy1 = (int)ceilf(pr.y1);
+            int hx0 = (int)floorf(pr.x0) - 1, hy0 = (int)floorf(pr.y0) - 1;
+            int hx1 = (int)ceilf(pr.x1) + 1,  hy1 = (int)ceilf(pr.y1) + 2;
             if (hy1 <= cy0 || hy0 >= cy1 || hx1 <= cx0 || hx0 >= cx1) continue;
             if (hx0 < cx0) hx0 = cx0; if (hy0 < cy0) hy0 = cy0;
             if (hx1 > cx1) hx1 = cx1; if (hy1 > cy1) hy1 = cy1;
-            if (mi == active_match_index)
-                blend_rect_bgra(eng->band_bits, eng->band_w, eng->band_h, hx0, hy0, hx1, hy1, 0xFF, 0x7A, 0x00, 145);
-            else
-                blend_rect_bgra(eng->band_bits, eng->band_w, eng->band_h, hx0, hy0, hx1, hy1, 0xFF, 0xD4, 0x00, 110);
+            if (mi == active_match_index) {
+                /* Bright vivid yellow fill + crisp golden-amber 1px outline */
+                blend_rect_bgra(eng->band_bits, eng->band_w, eng->band_h, hx0, hy0, hx1, hy1, 0xFF, 0xD8, 0x00, 175);
+                blend_rect_bgra(eng->band_bits, eng->band_w, eng->band_h, hx0, hy0, hx1, hy0 + 1, 0xD9, 0x77, 0x00, 230);
+                blend_rect_bgra(eng->band_bits, eng->band_w, eng->band_h, hx0, hy1 - 1, hx1, hy1, 0xD9, 0x77, 0x00, 230);
+                blend_rect_bgra(eng->band_bits, eng->band_w, eng->band_h, hx0, hy0, hx0 + 1, hy1, 0xD9, 0x77, 0x00, 230);
+                blend_rect_bgra(eng->band_bits, eng->band_w, eng->band_h, hx1 - 1, hy0, hx1, hy1, 0xD9, 0x77, 0x00, 230);
+            } else {
+                /* Classic highlighter yellow */
+                blend_rect_bgra(eng->band_bits, eng->band_w, eng->band_h, hx0, hy0, hx1, hy1, 0xFF, 0xF0, 0x33, 130);
+            }
         }
     }
 }
