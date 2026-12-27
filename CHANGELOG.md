@@ -2,7 +2,28 @@
 
 Todos los cambios relevantes de **NiroPDF Native C** (basado en la referencia de diseño de `Elnigro1553/niropdf`).
 
-## [4.0.0-exp] — 2026-12-27 (rama `exp/v4` en `nonnezzz/niropdf`)
+## [4.0.0] — 2026-12-27 (`main` y `exp/v4` en `nonnezzz/niropdf`)
+
+### Hito 1 — Versionado `4.0.0`, auto-updater SHA-256 y correcciones
+- Versionado unificado **`4.0.0` / `4.0.0.0`** en `src/version.h`, `src/app.manifest`, `src/plugins/sig/niro_sig.rc` e `installer/NiroPdfNative.iss` (`CloseApplications=yes`, `RestartApplications=yes`).
+- **Auto-actualización real (`src/app/updater.c`):** consulta `Elnigro1553/niropdf/releases/latest`, descarga instalador o ZIP portable + `SHA256SUMS.txt` vía `winhttp.dll` dinámico con allowlist estricta de redirecciones HTTPS (`api.github.com`, `github.com`, `objects.githubusercontent.com`, `release-assets.githubusercontent.com`), verifica SHA-256 vía `bcrypt.dll` dinámico, extrae con `tar.exe` y aplica upgrade silencioso o swap portable `apply_update.cmd`. CI genera y publica `SHA256SUMS.txt` en cada tag `v*`.
+- Corrección de `/ImageMask false`, offset de scrollbar en `Resultados` (`RESULT_HDR_H_LOGICAL`), reutilización de `scratch`/`tmp` en `pdf_doc.c`, **`Ctrl+G`** compatible con `/PageLabels` (`ii`, `A-4`), toggle `IDM_SMART_DARK` (`SmartDarkMode` en `settings.json`), selector visual de 4 colores en diálogo de notas y filtro en vivo tolerante a tildes en la pestaña `Notas`.
+
+### Hito 2 — Motor `NiroRender v2.5`
+- Decodificadores nativos **`LZWDecode`** (`EarlyChange` 1/0, tope 64 MB) y **`CCITTFaxDecode` Grupo 4 (`K=-1`, ITU-T T.6)** (`src/core/pdf/pdf_ccitt.c`).
+- Soporte nativo de **`/ImageMask true`** (esténcil de 1 bit en color de relleno respetando `/Decode`) e imágenes **`1/2/4-bit`** (Flate/LZW/CCITT).
+- Remates cuadrados (`J=2`), uniones *miter*/*bevel* (`j=0`/`j=2` con límite `M`), tope ampliado de glifos gigantes (`base_px` 1024, bail > 2048), operadores `SC`/`SCN` de trazo y clipping de `Form` XObjects al `/BBox`.
+
+### Hito 3 — Estudio y firmas v2
+- **Multi-firma anidada (`pdf_doc.c` + `engine_interact.c`):** recorrido recursivo de `/Kids` (profundidad ≤ 4, hasta 16 firmas), detección de `/Sig` incluso sin `/SigFlags 1`, longitud exacta ASN.1 DER (`0x30` SEQUENCE) y resumen con firmante, estado, `Reason`, `Location` y fecha `M`.
+- **Prueba real PKCS#7/CMS en `--selftest`:** genera un certificado autofirmado temporal (vía `crypt32.dll` dinámico y contenedor efímero destruido con `CRYPT_DELETEKEYSET`), firma el PDF en `/Kids` anidado, verifica `NIRO_SIG_UNTRUSTED (1)` y confirma `NIRO_SIG_INVALID (3)` tras modificar 1 byte en `/MediaBox`.
+- **Búsqueda en todas las pestañas abiertas (`Ctrl+Shift+F`)**, **vista previa del texto destino** en enlaces internos al pasar el cursor, y **exportación/importación JSON de notas** reutilizando el parser consciente de cadenas de `storage_study.c`.
+
+### Hito 4 — Blindaje, pixel-diff, desacoplamiento UI y fuzzing 112+
+- Comando **`--compare-fallback <pdf> <pag>`** (`bench_cli.c`) con verificación automática de MAE y % píxeles con delta > 24 en `--selftest` (p.1 de `83800_spa_merged.pdf`: `MAE = 0.098/255`, `diff>24 = 0.13%`).
+- División limpia de `src/ui/app/app_window.c` (de 1,372 → 757 líneas) extrayendo ratón/rueda/teclado a **`src/ui/app/app_input.c`**.
+- **Corpus determinista de fuzzing ampliado a 112 PDFs** (36 ataques manuales incluyendo LZW, CCITT G4, ImageMask, ciclos `/Sig /Kids`, Form BBox invertido, `SC`/`SCN`, glifo gigante + 76 mutaciones deterministas) y fuzzing del auto-updater (`JSON`/`hosts`/`SHA-256`).
+- **74/74 `[PASS]`** en ASAN y Release; `niropdf.exe` **1.56 MB** (7 DLLs), `niro_fallback.exe` **4.23 MB** (2 DLLs), `niro_sig.dll` **104.5 KB** (2 DLLs).
 
 ### Fase 4.1 — Desacoplamiento modular y lexer compartido
 - División limpia de los 7 archivos monolíticos en módulos pequeños por dominio (`core/pdf/`, `core/render/`, `core/engine/`, `ui/sidebar/`, `ui/app/`, `app/storage/`, `app/tests/`).

@@ -262,3 +262,82 @@ int run_dump_bmp(const wchar_t *pdf_path, int32_t page_num_1based, const wchar_t
     }
     return 0;
 }
+
+int run_compare_fallback(const wchar_t *pdf_path, int32_t page_num_1based, double *out_mae, double *out_pct_diff24) {
+    if (out_mae) *out_mae = 255.0;
+    if (out_pct_diff24) *out_pct_diff24 = 100.0;
+    HANDLE h_out = bt_get_cli_stdout();
+    int32_t page_idx = page_num_1based > 0 ? page_num_1based - 1 : 0;
+    double ppp = (96.0 / 72.0) * 1.5;
+
+    bool is_enc = false;
+    NiroCoreDoc *nc = niro_core_open(pdf_path, &is_enc);
+    if (!nc || is_enc || page_idx >= niro_core_page_count(nc)) {
+        if (nc) niro_core_close(nc);
+        if (!out_mae) bt_log(h_out, "compare-fallback: NiroCore cannot open page %d\n", page_idx + 1);
+        return 1;
+    }
+    float pw = 0, ph = 0;
+    niro_core_get_page_size(nc, page_idx, &pw, &ph);
+    int w = (int)ceil(pw * ppp);
+    int h = (int)ceil(ph * ppp);
+    if (w < 1) w = 1;
+    if (h < 1) h = 1;
+    if (w > 1600 || h > 1600) {
+        double sc = 1600.0 / (double)(w > h ? w : h);
+        ppp *= sc;
+        w = (int)ceil(pw * ppp); if (w < 1) w = 1;
+        h = (int)ceil(ph * ppp); if (h < 1) h = 1;
+    }
+
+    uint8_t *fast_buf = (uint8_t *)malloc((size_t)w * (size_t)h * 4u);
+    if (!fast_buf) { niro_core_close(nc); return 1; }
+    memset(fast_buf, 0xFF, (size_t)w * (size_t)h * 4u);
+    NiroRenderState *rs = niro_render_create();
+    NiroRectF dummy = {0};
+    NiroRenderStatus st = rs ? niro_render_page_to_bgra(rs, nc, page_idx, fast_buf, w, h, 0, ppp, 0, 0, dummy, false, 0, h) : NIRO_RENDER_NEEDS_FALLBACK;
+    if (rs) niro_render_destroy(rs);
+    niro_core_close(nc);
+    if (st != NIRO_RENDER_OK) {
+        free(fast_buf);
+        if (!out_mae) bt_log(h_out, "compare-fallback: NiroRender returned NEEDS_FALLBACK on p.%d\n", page_idx + 1);
+        return 2;
+    }
+
+    int rc = 1;
+    FallbackClient *fc = fallback_client_create();
+    if (fc) {
+        int32_t pc = 0; float fpw = 0, fph = 0; bool npw = false;
+        if (fallback_client_open(fc, pdf_path, NULL, &pc, &fpw, &fph, &npw) && page_idx < pc) {
+            float bx0 = 0, by0 = 0, bx1 = 0, by1 = 0;
+            fallback_client_get_page_bounds(fc, page_idx, false, &bx0, &by0, &bx1, &by1);
+            const uint8_t *fb_px = fallback_client_render_band(fc, page_idx, w, 0, h, 0, THEME_LIGHT, false, ppp, 0.0f, &bx0, &by0, &bx1, &by1);
+            if (fb_px) {
+                double abs_sum = 0.0;
+                uint64_t diff24 = 0;
+                uint64_t total_px = (uint64_t)w * (uint64_t)h;
+                for (uint64_t i = 0; i < total_px; i++) {
+                    int db = abs((int)fast_buf[i * 4 + 0] - (int)fb_px[i * 4 + 0]);
+                    int dg = abs((int)fast_buf[i * 4 + 1] - (int)fb_px[i * 4 + 1]);
+                    int dr = abs((int)fast_buf[i * 4 + 2] - (int)fb_px[i * 4 + 2]);
+                    abs_sum += (double)(db + dg + dr);
+                    int mx = db > dg ? db : dg;
+                    if (dr > mx) mx = dr;
+                    if (mx > 24) diff24++;
+                }
+                double mae = abs_sum / ((double)total_px * 3.0);
+                double pct = ((double)diff24 * 100.0) / (double)total_px;
+                if (out_mae) *out_mae = mae;
+                if (out_pct_diff24) *out_pct_diff24 = pct;
+                if (!out_mae) {
+                    bt_log(h_out, "compare-fallback p.%d (%dx%d): MAE=%.3f/255 diff>24=%.2f%%\n",
+                           page_idx + 1, w, h, mae, pct);
+                }
+                rc = 0;
+            }
+        }
+        fallback_client_destroy(fc);
+    }
+    free(fast_buf);
+    return rc;
+}

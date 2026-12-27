@@ -1,5 +1,6 @@
 #include "bench_internal.h"
 #include "niro_search.h"
+#include "updater.h"
 #include <wincrypt.h>
 
 static bool fuzz_write_file(const wchar_t *path_w, const void *data, size_t len) {
@@ -102,7 +103,31 @@ static const char *const g_fuzz_cases[] = {
     /* 23. Zero-byte MediaBox & Rotate -9999 */
     "%PDF-1.4\n1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n2 0 obj << /Type /Pages /Count 1 /Kids [ 3 0 R ] >> endobj\n3 0 obj << /Type /Page /Parent 2 0 R /MediaBox [50 50 50 50] /Rotate -9999 >> endobj\nxref\n0 4\n0000000000 65535 f \n0000000009 00000 n \n0000000058 00000 n \n0000000115 00000 n \ntrailer << /Size 4 /Root 1 0 R >>\nstartxref\n210\n%%EOF\n",
     /* 24. Invalid UTF-16 BOM / odd hex string in outline */
-    "%PDF-1.4\n1 0 obj << /Type /Catalog /Pages 2 0 R /Outlines 4 0 R >> endobj\n2 0 obj << /Type /Pages /Count 1 /Kids [ 3 0 R ] >> endobj\n3 0 obj << /Type /Page /Parent 2 0 R >> endobj\n4 0 obj << /First 5 0 R >> endobj\n5 0 obj << /Title <FEFF00> >> endobj\nxref\n0 6\n0000000000 65535 f \n0000000009 00000 n \n0000000072 00000 n \n0000000129 00000 n \n0000000176 00000 n \n0000000210 00000 n \ntrailer << /Size 6 /Root 1 0 R >>\nstartxref\n250\n%%EOF\n"
+    "%PDF-1.4\n1 0 obj << /Type /Catalog /Pages 2 0 R /Outlines 4 0 R >> endobj\n2 0 obj << /Type /Pages /Count 1 /Kids [ 3 0 R ] >> endobj\n3 0 obj << /Type /Page /Parent 2 0 R >> endobj\n4 0 obj << /First 5 0 R >> endobj\n5 0 obj << /Title <FEFF00> >> endobj\nxref\n0 6\n0000000000 65535 f \n0000000009 00000 n \n0000000072 00000 n \n0000000129 00000 n \n0000000176 00000 n \n0000000210 00000 n \ntrailer << /Size 6 /Root 1 0 R >>\nstartxref\n250\n%%EOF\n",
+    /* 25. Corrupt LZWDecode code bomb (EarlyChange 1 & 0) */
+    "%PDF-1.4\n1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n2 0 obj << /Type /Pages /Count 1 /Kids [ 3 0 R ] >> endobj\n3 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] /Contents 4 0 R >> endobj\n4 0 obj << /Filter /LZWDecode /DecodeParms << /EarlyChange 0 >> /Length 12 >>\nstream\n\x80\xFF\xFF\xFF\xFF\xFF\x80\x00\x01\x02\x81\xFF\nendstream\nendobj\nxref\n0 5\n0000000000 65535 f \n0000000009 00000 n \n0000000058 00000 n \n0000000115 00000 n \n0000000205 00000 n \ntrailer << /Size 5 /Root 1 0 R >>\nstartxref\n320\n%%EOF\n",
+    /* 26. Corrupt CCITTFaxDecode Group 4 with huge /Columns */
+    "%PDF-1.4\n1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n2 0 obj << /Type /Pages /Count 1 /Kids [ 3 0 R ] >> endobj\n3 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] /Resources << /XObject << /Im1 5 0 R >> >> /Contents 4 0 R >> endobj\n4 0 obj << /Length 7 >>\nstream\n/Im1 Do\nendstream\nendobj\n5 0 obj << /Type /XObject /Subtype /Image /Width 8 /Height 8 /BitsPerComponent 1 /ColorSpace /DeviceGray /Filter /CCITTFaxDecode /DecodeParms << /K -1 /Columns 100000 /Rows 100000 >> /Length 6 >>\nstream\n\xFF\x00\xFF\x00\x01\x00\nendstream\nendobj\nxref\n0 6\n0000000000 65535 f \n0000000009 00000 n \n0000000058 00000 n \n0000000115 00000 n \n0000000245 00000 n \n0000000302 00000 n \ntrailer << /Size 6 /Root 1 0 R >>\nstartxref\n520\n%%EOF\n",
+    /* 27. /ImageMask true zero/huge dims & invalid /Decode */
+    "%PDF-1.4\n1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n2 0 obj << /Type /Pages /Count 1 /Kids [ 3 0 R ] >> endobj\n3 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] /Resources << /XObject << /Im1 5 0 R >> >> /Contents 4 0 R >> endobj\n4 0 obj << /Length 7 >>\nstream\n/Im1 Do\nendstream\nendobj\n5 0 obj << /Type /XObject /Subtype /Image /Width 0 /Height 99999 /ImageMask true /Decode [1 0 99] /Length 2 >>\nstream\n\xAA\x55\nendstream\nendobj\nxref\n0 6\n0000000000 65535 f \n0000000009 00000 n \n0000000058 00000 n \n0000000115 00000 n \n0000000245 00000 n \n0000000302 00000 n \ntrailer << /Size 6 /Root 1 0 R >>\nstartxref\n465\n%%EOF\n",
+    /* 28. Truncated 1/2/4-bit /ImageMask false image */
+    "%PDF-1.4\n1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n2 0 obj << /Type /Pages /Count 1 /Kids [ 3 0 R ] >> endobj\n3 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] /Resources << /XObject << /Im1 5 0 R >> >> /Contents 4 0 R >> endobj\n4 0 obj << /Length 7 >>\nstream\n/Im1 Do\nendstream\nendobj\n5 0 obj << /Type /XObject /Subtype /Image /Width 33 /Height 17 /BitsPerComponent 2 /ColorSpace /DeviceRGB /ImageMask false /Length 1 >>\nstream\n\xAB\nendstream\nendobj\nxref\n0 6\n0000000000 65535 f \n0000000009 00000 n \n0000000058 00000 n \n0000000115 00000 n \n0000000245 00000 n \n0000000302 00000 n \ntrailer << /Size 6 /Root 1 0 R >>\nstartxref\n490\n%%EOF\n",
+    /* 29. Cyclic nested /AcroForm /Sig /Kids loop */
+    "%PDF-1.4\n1 0 obj << /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [ 4 0 R ] >> >> endobj\n2 0 obj << /Type /Pages /Count 1 /Kids [ 3 0 R ] >> endobj\n3 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] >> endobj\n4 0 obj << /Kids [ 4 0 R ] >> endobj\nxref\n0 5\n0000000000 65535 f \n0000000009 00000 n \n0000000090 00000 n \n0000000147 00000 n \n0000000216 00000 n \ntrailer << /Size 5 /Root 1 0 R >>\nstartxref\n250\n%%EOF\n",
+    /* 30. /Sig with bogus negative/overflow /ByteRange & corrupt ASN.1 length */
+    "%PDF-1.4\n1 0 obj << /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [ 4 0 R ] >> >> endobj\n2 0 obj << /Type /Pages /Count 1 /Kids [ 3 0 R ] >> endobj\n3 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] >> endobj\n4 0 obj << /FT /Sig /V 5 0 R >> endobj\n5 0 obj << /Type /Sig /ByteRange [-1 999999999 0 -5] /Contents <3084FFFFFFFF00> >> endobj\nxref\n0 6\n0000000000 65535 f \n0000000009 00000 n \n0000000090 00000 n \n0000000147 00000 n \n0000000216 00000 n \n0000000252 00000 n \ntrailer << /Size 6 /Root 1 0 R >>\nstartxref\n340\n%%EOF\n",
+    /* 31. /PageLabels huge /St overflow & nested garbage */
+    "%PDF-1.4\n1 0 obj << /Type /Catalog /Pages 2 0 R /PageLabels << /Nums [ 0 << /S /r /St 999999999 /P (\\xFF\\x00) >> ] >> >> endobj\n2 0 obj << /Type /Pages /Count 1 /Kids [ 3 0 R ] >> endobj\n3 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] >> endobj\nxref\n0 4\n0000000000 65535 f \n0000000009 00000 n \n0000000120 00000 n \n0000000177 00000 n \ntrailer << /Size 4 /Root 1 0 R >>\nstartxref\n246\n%%EOF\n",
+    /* 32. Form XObject inverted /BBox & singular /Matrix */
+    "%PDF-1.4\n1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n2 0 obj << /Type /Pages /Count 1 /Kids [ 3 0 R ] >> endobj\n3 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] /Resources << /XObject << /F1 4 0 R >> >> /Contents 5 0 R >> endobj\n4 0 obj << /Type /XObject /Subtype /Form /BBox [100 100 0 0] /Matrix [0 0 0 0 0 0] /Length 14 >>\nstream\n0 0 50 50 re f\nendstream\nendobj\n5 0 obj << /Length 7 >>\nstream\n/F1 Do\nendstream\nendobj\nxref\n0 6\n0000000000 65535 f \n0000000009 00000 n \n0000000058 00000 n \n0000000115 00000 n \n0000000245 00000 n \n0000000385 00000 n \ntrailer << /Size 6 /Root 1 0 R >>\nstartxref\n445\n%%EOF\n",
+    /* 33. SC/SCN missing operands & bad arity */
+    "%PDF-1.4\n1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n2 0 obj << /Type /Pages /Count 1 /Kids [ 3 0 R ] >> endobj\n3 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] /Contents 4 0 R >> endobj\n4 0 obj << /Length 42 >>\nstream\nSC SCN 1 2 3 4 5 6 SCN 0 0 m 50 50 l S\nendstream\nendobj\nxref\n0 5\n0000000000 65535 f \n0000000009 00000 n \n0000000058 00000 n \n0000000115 00000 n \n0000000205 00000 n \ntrailer << /Size 5 /Root 1 0 R >>\nstartxref\n297\n%%EOF\n",
+    /* 34. Giant glyph Tf 999999 & huge Tm scale */
+    "%PDF-1.4\n1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n2 0 obj << /Type /Pages /Count 1 /Kids [ 3 0 R ] >> endobj\n3 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] /Resources << /Font << /F1 << /Type /Font /Subtype /Type1 /BaseFont /Helvetica >> >> >> /Contents 4 0 R >> endobj\n4 0 obj << /Length 48 >>\nstream\nBT /F1 999999 Tf 1e6 0 0 1e6 0 0 Tm (A) Tj ET\nendstream\nendobj\nxref\n0 5\n0000000000 65535 f \n0000000009 00000 n \n0000000058 00000 n \n0000000115 00000 n \n0000000280 00000 n \ntrailer << /Size 5 /Root 1 0 R >>\nstartxref\n380\n%%EOF\n",
+    /* 35. Chained corrupt filters array */
+    "%PDF-1.4\n1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n2 0 obj << /Type /Pages /Count 1 /Kids [ 3 0 R ] >> endobj\n3 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] /Contents 4 0 R >> endobj\n4 0 obj << /Filter [ /FlateDecode /LZWDecode /ASCII85Decode ] /Length 10 >>\nstream\n~>GARBAGE!\nendstream\nendobj\nxref\n0 5\n0000000000 65535 f \n0000000009 00000 n \n0000000058 00000 n \n0000000115 00000 n \n0000000205 00000 n \ntrailer << /Size 5 /Root 1 0 R >>\nstartxref\n330\n%%EOF\n",
+    /* 36. /Rotate 270 + /Indexed short palette */
+    "%PDF-1.4\n1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n2 0 obj << /Type /Pages /Count 1 /Kids [ 3 0 R ] >> endobj\n3 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] /Rotate 270 /Resources << /XObject << /Im1 5 0 R >> >> /Contents 4 0 R >> endobj\n4 0 obj << /Length 7 >>\nstream\n/Im1 Do\nendstream\nendobj\n5 0 obj << /Type /XObject /Subtype /Image /Width 2 /Height 2 /BitsPerComponent 8 /ColorSpace [ /Indexed /DeviceRGB 255 <FF0000> ] /Length 4 >>\nstream\n\x00\x01\x02\xFF\nendstream\nendobj\nxref\n0 6\n0000000000 65535 f \n0000000009 00000 n \n0000000058 00000 n \n0000000115 00000 n \n0000000255 00000 n \n0000000312 00000 n \ntrailer << /Size 6 /Root 1 0 R >>\nstartxref\n500\n%%EOF\n"
 };
 
 int bt_run_fuzz_corpus(HANDLE h_out, const wchar_t *test_dir) {
@@ -112,18 +137,20 @@ int bt_run_fuzz_corpus(HANDLE h_out, const wchar_t *test_dir) {
     uint8_t *bgra = (uint8_t *)malloc(64u * 64u * 4u);
     if (!bgra) return 1;
 
-    /* 1. 24 handcrafted structural/parser/render attack PDFs */
+    /* 1. 36 handcrafted structural/parser/render attack PDFs */
     int n_hand = (int)(sizeof(g_fuzz_cases) / sizeof(g_fuzz_cases[0]));
     for (int i = 0; i < n_hand; i++) {
         fuzz_exercise_bytes(fp, (const uint8_t *)g_fuzz_cases[i], strlen(g_fuzz_cases[i]), bgra);
     }
 
-    /* 2. 30 deterministic pseudo-random mutated PDF buffers (seed fixed for CI reproducibility) */
-    const char *base_pdf = g_fuzz_cases[7];
-    size_t base_len = strlen(base_pdf);
+    /* 2. 76 deterministic pseudo-random mutated PDF buffers across diverse templates (total = 112) */
     uint32_t rng = 0x9E3779B9u;
     uint8_t mut[1024];
-    for (int t = 0; t < 30; t++) {
+    static const int seed_idx[] = { 7, 12, 16, 24, 25, 27, 29, 31, 33, 35 };
+    const int n_mut = 76;
+    for (int t = 0; t < n_mut; t++) {
+        const char *base_pdf = g_fuzz_cases[seed_idx[t % (int)(sizeof(seed_idx) / sizeof(seed_idx[0]))]];
+        size_t base_len = strlen(base_pdf);
         size_t mlen = base_len < sizeof(mut) ? base_len : sizeof(mut);
         memcpy(mut, base_pdf, mlen);
         for (int f = 0; f < 1 + (t % 12); f++) {
@@ -133,6 +160,25 @@ int bt_run_fuzz_corpus(HANDLE h_out, const wchar_t *test_dir) {
             mut[pos] = (uint8_t)(rng & 0xFFu);
         }
         fuzz_exercise_bytes(fp, mut, mlen, bgra);
+    }
+
+    /* 2b. Malformed updater JSON, SHA-256 sums & host allowlist fuzz checks */
+    {
+        static const char *const bad_jsons[] = {
+            "", "{", "{\"assets\":[", "{\"assets\":[{\"name\":\"NiroPdf-Native-Setup-4.0.0.zip\",\"browser_download_url\":\"\"}]}",
+            "{\"assets\":[{\"name\":\"evil/../Setup.zip\",\"browser_download_url\":\"https://evil.example/a\"}]}",
+            "{\"assets\":[{\"name\":\"SHA256SUMS.txt\",\"browser_download_url\":\"https://github.com/Elnigro1553/niropdf/releases/download/v4/SHA256SUMS.txt\"}"
+        };
+        char nm[128], u1[512], u2[512];
+        for (size_t i = 0; i < sizeof(bad_jsons) / sizeof(bad_jsons[0]); i++) {
+            (void)updater_parse_release_assets_json(bad_jsons[i], true, nm, sizeof(nm), u1, sizeof(u1), u2, sizeof(u2));
+        }
+        bool upd_ok = !updater_is_allowed_download_host(L"github.com.evil.com") &&
+                      !updater_is_allowed_download_host(L"") &&
+                      !updater_verify_sha256_in_sums("deadbeef  a.zip\n", "a.zip", "deadbeef") &&
+                      !updater_verify_sha256_in_sums("", "a.zip", "0000000000000000000000000000000000000000000000000000000000000000");
+        if (upd_ok) bt_log(h_out, "[PASS] updater JSON/host/SHA-256 malformed input fuzz checks\n");
+        else { bt_log(h_out, "[FAIL] updater malformed input fuzz checks\n"); fails++; }
     }
 
     /* 3. /XFA detection check (exact computed xref offsets) */
@@ -405,9 +451,39 @@ int bt_run_fuzz_corpus(HANDLE h_out, const wchar_t *test_dir) {
         if (es) pdf_engine_destroy(es);
         if (pv_ok) bt_log(h_out, "[PASS] internal link target page preview extracts text cleanly\n");
         else { bt_log(h_out, "[FAIL] internal link target page preview\n"); fails++; }
+
+        /* 7. Automated visual pixel-diff: NiroRender vs sandboxed niro_fallback.exe on synthetic PDF */
+        wchar_t pdiff[MAX_PATH * 2]; swprintf(pdiff, MAX_PATH * 2, L"%s\\pdiff.pdf", test_dir);
+        const char *dtxt = "q 0.1 0.4 0.8 rg 10 10 60 60 re f 0 0 0 RG 3 w 80 15 m 180 85 l S BT /F1 18 Tf 0 0 0 rg 15 45 Td (OK) Tj ET Q";
+        char do4[256];
+        snprintf(do4, sizeof(do4), "<< /Length %zu >>\nstream\n%s\nendstream", strlen(dtxt), dtxt);
+        const char *dp[4] = {
+            "<< /Type /Catalog /Pages 2 0 R >>",
+            "<< /Type /Pages /Count 1 /Kids [ 3 0 R ] >>",
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 100] /Resources << /Font << /F1 << /Type /Font /Subtype /Type1 /BaseFont /Helvetica >> >> >> /Contents 4 0 R >>",
+            do4
+        };
+        char dbuf[1024]; size_t dpos = 0, doffs[4];
+        dpos += (size_t)snprintf(dbuf + dpos, sizeof(dbuf) - dpos, "%%PDF-1.4\n");
+        for (int i = 0; i < 4; i++) {
+            doffs[i] = dpos;
+            dpos += (size_t)snprintf(dbuf + dpos, sizeof(dbuf) - dpos, "%d 0 obj\n%s\nendobj\n", i + 1, dp[i]);
+        }
+        size_t dxp = dpos;
+        dpos += (size_t)snprintf(dbuf + dpos, sizeof(dbuf) - dpos, "xref\n0 5\n0000000000 65535 f \n");
+        for (int i = 0; i < 4; i++) dpos += (size_t)snprintf(dbuf + dpos, sizeof(dbuf) - dpos, "%010zu 00000 n \n", doffs[i]);
+        dpos += (size_t)snprintf(dbuf + dpos, sizeof(dbuf) - dpos, "trailer\n<< /Size 5 /Root 1 0 R >>\nstartxref\n%zu\n%%%%EOF\n", dxp);
+        double mae = 255.0, pct24 = 100.0;
+        int drc = fuzz_write_pdf_raw(pdiff, dbuf, dpos) ? run_compare_fallback(pdiff, 1, &mae, &pct24) : 1;
+        if (drc == 0 && mae < 8.0 && pct24 < 6.0)
+            bt_log(h_out, "[PASS] visual pixel-diff NiroRender vs niro_fallback (MAE=%.2f/255 diff>24=%.2f%%)\n", mae, pct24);
+        else {
+            bt_log(h_out, "[FAIL] visual pixel-diff NiroRender vs niro_fallback (rc=%d MAE=%.2f diff>24=%.2f%%)\n", drc, mae, pct24);
+            fails++;
+        }
     }
 
     free(bgra);
-    bt_log(h_out, "[PASS] fuzz corpus executed 54 malformed/mutated PDFs with 0 crashes\n");
+    bt_log(h_out, "[PASS] fuzz corpus executed %d malformed/mutated PDFs with 0 crashes\n", n_hand + n_mut);
     return fails;
 }

@@ -298,4 +298,18 @@ void app_draw_owner_button(AppState *app, const DRAWITEMSTRUCT *dis);
 HWND app_make_btn(HWND parent, const wchar_t *text, int id);
 void app_show_page_context_menu(AppState *app, int screen_x, int screen_y);
 
+/* app_input.c */
+LRESULT app_handle_lbuttondown(AppState *app, HWND hwnd, LPARAM lParam);
+LRESULT app_handle_lbuttondblclk(AppState *app, LPARAM lParam);
+LRESULT app_handle_mbuttondown(AppState *app, LPARAM lParam);
+LRESULT app_handle_mouseleave(AppState *app, HWND hwnd);
+LRESULT app_handle_mousemove(AppState *app, HWND hwnd, WPARAM wParam, LPARAM lParam);
+LRESULT app_handle_lbuttonup(AppState *app, HWND hwnd, LPARAM lParam);
+bool app_handle_rbuttonup(AppState *app, HWND hwnd, LPARAM lParam);
+bool app_handle_xbuttondown(AppState *app, WPARAM wParam);
+LRESULT app_handle_vscroll(AppState *app, HWND hwnd, WPARAM wParam);
+LRESULT app_handle_hscroll(AppState *app, HWND hwnd, WPARAM wParam);
+LRESULT app_handle_mousewheel(AppState *app, WPARAM wParam);
+bool app_handle_keydown(AppState *app, HWND hwnd, const MSG *msg);
+
 #endif /* NIRO_APP_INTERNAL_H */
