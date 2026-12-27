@@ -15,10 +15,11 @@
 #define OUTLINE_ROW_H_LOGICAL  24
 #define RESULT_ITEM_H_LOGICAL  54
 #define RESULT_HDR_H_LOGICAL   24
-#define NOTE_BAR_H_LOGICAL     34
+#define NOTE_BAR_H_LOGICAL     64
 #define NOTE_ITEM_H_LOGICAL    58
 
 #define IDC_SB_FILTER         4001
+#define IDC_SB_NOTE_FILTER    4002
 #define IDT_SB_FILTER         1
 
 typedef struct ThumbCacheEntry {
@@ -51,6 +52,7 @@ struct SidebarState {
     HWND thumbs;
     HWND results;
     HWND notes_wnd;
+    HWND note_filter_edit;
     HFONT font;
     HFONT font_bold;
     HBRUSH edit_bg;
@@ -102,6 +104,8 @@ void sb_update_outline_scrollbar(SidebarState *sb);
 void sb_update_thumb_scrollbar(SidebarState *sb);
 void sb_update_results_scrollbar(SidebarState *sb);
 void sb_update_notes_scrollbar(SidebarState *sb);
+void sb_notes_refresh_lang(SidebarState *sb);
+void sb_notes_sync_layout(SidebarState *sb);
 void sb_update_tab0_visibility(SidebarState *sb);
 void sb_rebuild_outline_tree(SidebarState *sb);
 void sb_ensure_outline_loaded(SidebarState *sb, PdfEngineState *eng);

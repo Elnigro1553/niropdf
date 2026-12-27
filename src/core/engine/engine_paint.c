@@ -8,6 +8,7 @@ PdfEngineState *pdf_engine_create(size_t store_limit_bytes) {
     if (!eng) return NULL;
     InitializeCriticalSection(&eng->lock);
     eng->cache_page_index = -1;
+    eng->smart_dark_mode = true;
     eng_clear_crop_cache_unlocked(eng);
     eng->renderer = niro_render_create();
     niro_search_scratch_init(&eng->search_scratch);
@@ -355,7 +356,7 @@ static void paint_page_slice(
                 if (theme != THEME_LIGHT) {
                     int sw = cx1 - cx0;
                     for (int y = cy0; y < cy1; y++) {
-                        eng_apply_theme_filter_sse2(eng->band_bits + ((size_t)y * (size_t)eng->band_w + (size_t)cx0) * 4, sw, theme);
+                        eng_apply_theme_filter_sse2_ex(eng->band_bits + ((size_t)y * (size_t)eng->band_w + (size_t)cx0) * 4, sw, theme, eng->smart_dark_mode);
                     }
                 }
             }

@@ -33,4 +33,17 @@ bool appendix_prompt_name(
     HFONT font,
     double dpi_scale);
 
+/* Modal themed prompt to create/edit a study note with 4-color swatch picker */
+bool ui_prompt_note_dialog(
+    HWND owner,
+    int32_t page_number,
+    const wchar_t *default_text,
+    uint8_t default_color,
+    wchar_t *out_text,
+    size_t out_cap,
+    uint8_t *out_color,
+    ReadingTheme theme,
+    HFONT font,
+    double dpi_scale);
+
 #endif /* NIRO_APPENDIX_WIN_H */

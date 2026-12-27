@@ -20,6 +20,7 @@ typedef struct AppSettings {
     ViewMode view_mode;   /* Default: VIEW_SINGLE_PAGE (0) */
     AppLanguage language; /* Default: LANG_AUTO (0) */
     bool auto_crop;       /* Default: false */
+    bool smart_dark_mode; /* Default: true (preserve color photos in Dark Mode) */
 } AppSettings;
 
 typedef struct HistoryEntry {

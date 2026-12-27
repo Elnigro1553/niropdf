@@ -54,7 +54,7 @@ void eng_geo_inv_pt(GeoMat m, float sx, float sy, float *ox, float *oy) {
 
 /* --- SSE2 color filters & BGRA32 buffer helpers --- */
 
-void eng_apply_theme_filter_sse2(uint8_t *bgra, int pixel_count, ReadingTheme theme) {
+void eng_apply_theme_filter_sse2_ex(uint8_t *bgra, int pixel_count, ReadingTheme theme, bool smart_dark) {
     if (theme == THEME_LIGHT || pixel_count <= 0) return;
     int total_bytes = pixel_count * 4;
     if (theme == THEME_SEPIA) {
@@ -79,11 +79,10 @@ void eng_apply_theme_filter_sse2(uint8_t *bgra, int pixel_count, ReadingTheme th
         const __m128i addc = _mm_setr_epi16(36, 31, 28, 255, 36, 31, 28, 255);
         int i = 0;
         for (; i + 16 <= total_bytes; i += 16) {
-            /* Fast check: if any pixel in this 4-px chunk is tagged photo (alpha==254), handle per-pixel */
-            if (bgra[i + 3] == 254 || bgra[i + 7] == 254 || bgra[i + 11] == 254 || bgra[i + 15] == 254) {
+            if (smart_dark && (bgra[i + 3] == 254 || bgra[i + 7] == 254 || bgra[i + 11] == 254 || bgra[i + 15] == 254)) {
                 for (int k = 0; k < 16; k += 4) {
                     if (bgra[i + k + 3] == 254) {
-                        bgra[i + k + 3] = 255; /* Smart Dark Mode: preserve color photo */
+                        bgra[i + k + 3] = 255;
                     } else {
                         bgra[i + k + 0] = (uint8_t)(36 + (((255 - bgra[i + k + 0]) * 202) >> 8));
                         bgra[i + k + 1] = (uint8_t)(31 + (((255 - bgra[i + k + 1]) * 200) >> 8));
@@ -101,7 +100,7 @@ void eng_apply_theme_filter_sse2(uint8_t *bgra, int pixel_count, ReadingTheme th
             _mm_storeu_si128((__m128i *)(bgra + i), _mm_packus_epi16(lo, hi));
         }
         for (; i < total_bytes; i += 4) {
-            if (bgra[i + 3] == 254) {
+            if (smart_dark && bgra[i + 3] == 254) {
                 bgra[i + 3] = 255;
             } else {
                 bgra[i + 0] = (uint8_t)(36 + (((255 - bgra[i + 0]) * 202) >> 8));
@@ -111,6 +110,10 @@ void eng_apply_theme_filter_sse2(uint8_t *bgra, int pixel_count, ReadingTheme th
             }
         }
     }
+}
+
+void eng_apply_theme_filter_sse2(uint8_t *bgra, int pixel_count, ReadingTheme theme) {
+    eng_apply_theme_filter_sse2_ex(bgra, pixel_count, theme, true);
 }
 
 void eng_fill_rect_bgra(uint8_t *bits, int bw, int bh, int x0, int y0, int x1, int y1, uint32_t bgra) {

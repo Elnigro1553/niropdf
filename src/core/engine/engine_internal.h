@@ -22,6 +22,7 @@ struct PdfEngineState {
     int32_t page_count;
     bool is_open;
     bool auto_crop;
+    bool smart_dark_mode;
 
     NiroCoreDoc *core;
     NiroRenderState *renderer;
@@ -71,6 +72,7 @@ NiroRectF eng_geo_rect(NiroRectF r, GeoMat m);
 void eng_geo_inv_pt(GeoMat m, float sx, float sy, float *ox, float *oy);
 
 void eng_apply_theme_filter_sse2(uint8_t *bgra, int pixel_count, ReadingTheme theme);
+void eng_apply_theme_filter_sse2_ex(uint8_t *bgra, int pixel_count, ReadingTheme theme, bool smart_dark);
 void eng_fill_rect_bgra(uint8_t *bits, int bw, int bh, int x0, int y0, int x1, int y1, uint32_t bgra);
 void eng_blend_rect_bgra(uint8_t *bits, int bw, int bh, int x0, int y0, int x1, int y1,
                          uint8_t r, uint8_t g, uint8_t b, uint8_t alpha);

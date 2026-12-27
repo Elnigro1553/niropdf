@@ -59,6 +59,8 @@ void pdf_engine_set_study_highlights(PdfEngineState *eng, const PdfStudyHighligh
 bool pdf_engine_get_selection_bounds(PdfEngineState *eng, const PdfTextSelection *sel, float *x0, float *y0, float *x1, float *y1);
 void pdf_engine_set_auto_crop(PdfEngineState *eng, bool enabled);
 bool pdf_engine_get_auto_crop(const PdfEngineState *eng);
+void pdf_engine_set_smart_dark_mode(PdfEngineState *eng, bool enabled);
+bool pdf_engine_get_smart_dark_mode(const PdfEngineState *eng);
 
 /* Single-page mode (default): renders only current_page centered in viewport */
 void pdf_engine_paint_single_page(
@@ -190,6 +192,7 @@ HBITMAP pdf_engine_render_thumbnail(
 PdfOutlineNode *pdf_engine_load_outline(PdfEngineState *eng);
 void pdf_engine_free_outline(PdfOutlineNode *root);
 bool pdf_engine_format_page_label(PdfEngineState *eng, int32_t page_index, wchar_t *out, size_t cap);
+int32_t pdf_engine_find_page_by_label(PdfEngineState *eng, const wchar_t *label_w);
 bool pdf_engine_has_xfa(const PdfEngineState *eng);
 bool pdf_engine_has_sig(const PdfEngineState *eng);
 bool pdf_engine_verify_first_sig(const PdfEngineState *eng, int32_t *out_status, wchar_t *out_summary, size_t cap);

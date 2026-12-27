@@ -148,7 +148,7 @@ static inline void nr_blend_px_bgra(uint8_t *bits, int bw, int bh, int x, int y,
 static inline void nr_blend_px_clipped(const NrCtx *ctx, int x, int y, uint8_t r, uint8_t g, uint8_t b, uint8_t a, uint8_t tag_alpha) {
     const NrGState *gs = &ctx->gs[ctx->gs_top];
     if (x < gs->clip_x0 || y < gs->clip_y0 || x >= gs->clip_x1 || y >= gs->clip_y1 || a == 0) return;
-    if (gs->clip_mask) {
+    if (gs->clip_mask != NULL) {
         int mx = x - gs->clip_mask_x0, my = y - gs->clip_mask_y0;
         if (mx < 0 || my < 0 || mx >= gs->clip_mask_w || my >= gs->clip_mask_h) return;
         uint8_t ma = gs->clip_mask[(size_t)my * (size_t)gs->clip_mask_w + (size_t)mx];

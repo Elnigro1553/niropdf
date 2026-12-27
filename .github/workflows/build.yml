@@ -105,7 +105,7 @@ jobs:
           $setupZip = Get-ChildItem build\installer\NiroPdf-Native-Setup-*.zip | Select-Object -First 1
           $exists = gh release view $tag --repo $env:GITHUB_REPOSITORY 2>$null
           if ($LASTEXITCODE -eq 0) {
-            gh release upload $tag build\NiroPdf-Native-win-x64.zip $setupZip.FullName --repo $env:GITHUB_REPOSITORY --clobber
+            gh release upload $tag build\NiroPdf-Native-win-x64.zip $setupZip.FullName build\SHA256SUMS.txt --repo $env:GITHUB_REPOSITORY --clobber
           } else {
-            gh release create $tag build\NiroPdf-Native-win-x64.zip $setupZip.FullName --repo $env:GITHUB_REPOSITORY --title "NiroPDF $tag Native C (x64)" --generate-notes
+            gh release create $tag build\NiroPdf-Native-win-x64.zip $setupZip.FullName build\SHA256SUMS.txt --repo $env:GITHUB_REPOSITORY --title "NiroPDF $tag Native C (x64)" --generate-notes
           }

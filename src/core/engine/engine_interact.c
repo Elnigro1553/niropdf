@@ -114,7 +114,7 @@ HBITMAP pdf_engine_render_thumbnail(
                             eng->renderer, eng->core, page_index,
                             (uint8_t *)bits, tw, th, 0, (double)scale, 0, 0,
                             pi.crop_box, false, 0, th) == NIRO_RENDER_OK) {
-                        if (theme != THEME_LIGHT) eng_apply_theme_filter_sse2((uint8_t *)bits, tw * th, theme);
+                        if (theme != THEME_LIGHT) eng_apply_theme_filter_sse2_ex((uint8_t *)bits, tw * th, theme, eng->smart_dark_mode);
                         if (out_w) *out_w = tw;
                         if (out_h) *out_h = th;
                     } else {
@@ -178,6 +178,22 @@ void pdf_engine_free_outline(PdfOutlineNode *root) {
 bool pdf_engine_format_page_label(PdfEngineState *eng, int32_t page_index, wchar_t *out, size_t cap) {
     if (!eng || !eng->core || !out || cap < 2) return false;
     return niro_core_format_page_label(eng->core, page_index, out, cap);
+}
+
+int32_t pdf_engine_find_page_by_label(PdfEngineState *eng, const wchar_t *label_w) {
+    if (!eng || !eng->core || !label_w || !label_w[0]) return -1;
+    return niro_core_find_page_by_label(eng->core, label_w);
+}
+
+void pdf_engine_set_smart_dark_mode(PdfEngineState *eng, bool enabled) {
+    if (!eng) return;
+    UI_LOCK(eng);
+    eng->smart_dark_mode = enabled;
+    UI_UNLOCK(eng);
+}
+
+bool pdf_engine_get_smart_dark_mode(const PdfEngineState *eng) {
+    return eng ? eng->smart_dark_mode : true;
 }
 
 bool pdf_engine_has_xfa(const PdfEngineState *eng) {

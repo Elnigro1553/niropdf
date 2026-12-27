@@ -58,6 +58,7 @@
 #define IDM_REVEAL_FILE     2015
 #define IDM_SNAPSHOT        2016
 #define IDM_VERIFY_SIG      2017
+#define IDM_SMART_DARK      2018
 #define IDM_AP_OPEN_BASE    2100
 #define IDM_AP_DEL_BASE     2200
 #define IDM_SESS_START_BASE 2300
@@ -120,6 +121,7 @@ typedef struct AppState {
     ReadingTheme theme;
     ViewMode default_view_mode;
     bool auto_crop;
+    bool smart_dark_mode;
     double dpi_scale;
 
     /* Active view runtime state */
@@ -247,6 +249,7 @@ void app_close_tab(AppState *app, int32_t idx);
 void app_prompt_open_pdf(AppState *app);
 void app_set_view_mode(AppState *app, ViewMode mode);
 void app_toggle_auto_crop(AppState *app);
+void app_toggle_smart_dark_mode(AppState *app);
 void app_cycle_theme(AppState *app);
 void app_set_zoom_mode(AppState *app, ZoomMode zm);
 void app_set_manual_zoom(AppState *app, double new_zoom);

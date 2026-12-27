@@ -7,6 +7,7 @@ void storage_load_settings(AppSettings *out) {
     out->view_mode = VIEW_SINGLE_PAGE;
     out->language = LANG_AUTO;
     out->auto_crop = false;
+    out->smart_dark_mode = true;
 
     wchar_t dir[MAX_PATH], path[MAX_PATH];
     if (!st_get_store_dir(dir, MAX_PATH)) return;
@@ -36,6 +37,9 @@ void storage_load_settings(AppSettings *out) {
     if (st_json_find_key_in_object(json, json + len, "AutoCrop", &v)) {
         out->auto_crop = (*v == '1' || strncmp(v, "true", 4) == 0);
     }
+    if (st_json_find_key_in_object(json, json + len, "SmartDarkMode", &v)) {
+        out->smart_dark_mode = !(*v == '0' || strncmp(v, "false", 5) == 0);
+    }
     free(json);
 }
 
@@ -45,11 +49,12 @@ void storage_save_settings(const AppSettings *settings) {
     if (!st_get_store_dir(dir, MAX_PATH)) return;
     swprintf(path, MAX_PATH, L"%s\\settings.json", dir);
 
-    char buf[256];
+    char buf[320];
     int n = snprintf(buf, sizeof(buf),
-        "{\r\n  \"Theme\": %d,\r\n  \"ViewMode\": %d,\r\n  \"Language\": %d,\r\n  \"AutoCrop\": %s\r\n}\r\n",
+        "{\r\n  \"Theme\": %d,\r\n  \"ViewMode\": %d,\r\n  \"Language\": %d,\r\n  \"AutoCrop\": %s,\r\n  \"SmartDarkMode\": %s\r\n}\r\n",
         (int)settings->theme, (int)settings->view_mode, (int)settings->language,
-        settings->auto_crop ? "true" : "false");
+        settings->auto_crop ? "true" : "false",
+        settings->smart_dark_mode ? "true" : "false");
     if (n > 0) st_write_file_utf8(path, buf, (size_t)n);
 }
 

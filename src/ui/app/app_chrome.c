@@ -156,8 +156,10 @@ void app_add_note_from_selection(AppState *app) {
     if (app->note_count >= NIRO_MAX_NOTES) return;
     float x0 = 0, y0 = 0, x1 = 0, y1 = 0;
     if (!pdf_engine_get_selection_bounds(app->engine, &app->sel, &x0, &y0, &x1, &y1)) return;
-    wchar_t label[128] = {0};
-    appendix_prompt_name(app->hwnd, app->sel.page_index + 1, L"", label, 128, app->theme, app->ui_font, app->dpi_scale);
+    wchar_t label[256] = {0};
+    uint8_t col_id = 0;
+    if (!ui_prompt_note_dialog(app->hwnd, app->sel.page_index + 1, L"", 0,
+                               label, 256, &col_id, app->theme, app->ui_font, app->dpi_scale)) return;
     StudyNote *nn = (StudyNote *)realloc(app->notes, (size_t)(app->note_count + 1) * sizeof(StudyNote));
     if (!nn) return;
     app->notes = nn;
@@ -165,7 +167,7 @@ void app_add_note_from_selection(AppState *app) {
     memset(sn, 0, sizeof(*sn));
     sn->page_index = app->sel.page_index;
     sn->x0 = x0; sn->y0 = y0; sn->x1 = x1; sn->y1 = y1;
-    sn->color_id = 0;
+    sn->color_id = col_id;
     wcsncpy_s(sn->text, 256, label, _TRUNCATE);
     storage_save_notes(pdf_engine_path(app->engine), app->notes, app->note_count);
     app_sync_notes_to_engine(app);
@@ -178,12 +180,15 @@ void app_add_note_from_selection(AppState *app) {
 void app_edit_note_index(AppState *app, int32_t idx) {
     if (!app_has_doc(app) || !app->notes || idx < 0 || idx >= app->note_count) return;
     wchar_t edited[256] = {0};
-    if (!appendix_prompt_name(app->hwnd, app->notes[idx].page_index + 1, app->notes[idx].text,
-                              edited, 256, app->theme, app->ui_font, app->dpi_scale)) return;
+    uint8_t col = app->notes[idx].color_id;
+    if (!ui_prompt_note_dialog(app->hwnd, app->notes[idx].page_index + 1, app->notes[idx].text, col,
+                               edited, 256, &col, app->theme, app->ui_font, app->dpi_scale)) return;
     wcsncpy_s(app->notes[idx].text, 256, edited, _TRUNCATE);
+    app->notes[idx].color_id = (uint8_t)(col & 3);
     storage_save_notes(pdf_engine_path(app->engine), app->notes, app->note_count);
     app_sync_notes_to_engine(app);
     wcscpy_s(app->status_override, 256, i18n_tr(STR_STATUS_NOTE_SAVED));
+    app_invalidate_viewport(app);
     app_invalidate_statusbar(app);
 }
 
@@ -804,6 +809,7 @@ void app_show_page_context_menu(AppState *app, int screen_x, int screen_y) {
     AppendMenuW(menu, MF_STRING | (app->view_mode == VIEW_CONTINUOUS ? MF_CHECKED : 0), IDM_MODE_CONT, i18n_tr(STR_CTX_MODE_CONT));
     AppendMenuW(menu, MF_SEPARATOR, 0, NULL);
     AppendMenuW(menu, MF_STRING | (app->auto_crop ? MF_CHECKED : 0), IDM_AUTO_CROP, i18n_tr(STR_CTX_AUTO_CROP));
+    AppendMenuW(menu, MF_STRING | (app->smart_dark_mode ? MF_CHECKED : 0), IDM_SMART_DARK, i18n_tr(STR_CTX_SMART_DARK));
     AppendMenuW(menu, MF_SEPARATOR, 0, NULL);
     AppendMenuW(menu, MF_STRING | (app->zoom_mode == ZOOM_FIT_WIDTH ? MF_CHECKED : 0), IDM_FIT_WIDTH, i18n_tr(STR_CTX_FIT_WIDTH));
     AppendMenuW(menu, MF_STRING | (app->zoom_mode == ZOOM_FIT_PAGE ? MF_CHECKED : 0), IDM_FIT_PAGE, i18n_tr(STR_CTX_FIT_PAGE));

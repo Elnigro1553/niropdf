@@ -165,8 +165,11 @@ SidebarState *sidebar_create(HWND parent, HFONT font) {
     sb->results = CreateWindowExW(0, L"NiroSidebarResults", L"", WS_CHILD | WS_VSCROLL, 0, 0, 10, 10, sb->host, NULL, GetModuleHandleW(NULL), NULL);
     SetWindowLongPtrW(sb->results, GWLP_USERDATA, (LONG_PTR)sb);
 
-    sb->notes_wnd = CreateWindowExW(0, L"NiroSidebarNotes", L"", WS_CHILD | WS_VSCROLL, 0, 0, 10, 10, sb->host, NULL, GetModuleHandleW(NULL), NULL);
+    sb->notes_wnd = CreateWindowExW(0, L"NiroSidebarNotes", L"", WS_CHILD | WS_VSCROLL | WS_CLIPCHILDREN, 0, 0, 10, 10, sb->host, NULL, GetModuleHandleW(NULL), NULL);
     SetWindowLongPtrW(sb->notes_wnd, GWLP_USERDATA, (LONG_PTR)sb);
+    sb->note_filter_edit = CreateWindowExW(0, L"EDIT", L"", WS_CHILD | ES_AUTOHSCROLL, 0, 0, 10, 10, sb->notes_wnd, (HMENU)IDC_SB_NOTE_FILTER, NULL, NULL);
+    SendMessageW(sb->note_filter_edit, WM_SETFONT, (WPARAM)font, TRUE);
+    sb_notes_refresh_lang(sb);
 
     g_sb_host_ctx = NULL;
     sidebar_apply_theme(sb, THEME_LIGHT);
@@ -256,6 +259,7 @@ void sidebar_apply_theme(SidebarState *sb, ReadingTheme theme) {
 void sidebar_refresh_lang(SidebarState *sb) {
     if (!sb) return;
     SendMessageW(sb->filter_edit, EM_SETCUEBANNER, FALSE, (LPARAM)i18n_tr(STR_SB_FILTER_PLACEHOLDER));
+    sb_notes_refresh_lang(sb);
     InvalidateRect(sb->host, NULL, FALSE);
     InvalidateRect(sb->results, NULL, FALSE);
     InvalidateRect(sb->notes_wnd, NULL, FALSE);
@@ -333,7 +337,10 @@ void sidebar_refresh_results(SidebarState *sb, int32_t active_match) {
     sb_update_results_scrollbar(sb);
     if (sb->visible && sb->active_tab == 2) {
         if (active_match >= 0) {
-            RECT rc; GetClientRect(sb->results, &rc); int vh = rc.bottom - rc.top;
+            RECT rc; GetClientRect(sb->results, &rc);
+            int hdr_h = sb_spx(sb, RESULT_HDR_H_LOGICAL);
+            int vh = (rc.bottom - rc.top) - hdr_h;
+            if (vh < 1) vh = 1;
             int item_h = sb_spx(sb, RESULT_ITEM_H_LOGICAL), top = active_match * item_h;
             if (top < sb->results_scroll_y || top + item_h > sb->results_scroll_y + vh) {
                 sb->results_scroll_y = top - vh / 3;

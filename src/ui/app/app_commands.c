@@ -293,7 +293,7 @@ void app_rebuild_main_tooltips(AppState *app) {
 void app_toggle_language(AppState *app) {
     AppLanguage next = i18n_is_en() ? LANG_ES : LANG_EN;
     i18n_set_language(next);
-    AppSettings s = { app->theme, app->default_view_mode, next, app->auto_crop };
+    AppSettings s = { app->theme, app->default_view_mode, next, app->auto_crop, app->smart_dark_mode };
     storage_save_settings(&s);
     app_update_controls_state(app);
     app_rebuild_main_tooltips(app);
@@ -804,7 +804,7 @@ void app_prompt_open_pdf(AppState *app) {
 void app_set_view_mode(AppState *app, ViewMode mode) {
     app->view_mode = mode;
     app->default_view_mode = mode;
-    AppSettings s = { app->theme, app->default_view_mode, i18n_get_setting(), app->auto_crop };
+    AppSettings s = { app->theme, app->default_view_mode, i18n_get_setting(), app->auto_crop, app->smart_dark_mode };
     storage_save_settings(&s);
 
     DocumentTab *tab = tabs_active(&app->tabs);
@@ -837,7 +837,7 @@ void app_set_view_mode(AppState *app, ViewMode mode) {
 
 void app_toggle_auto_crop(AppState *app) {
     app->auto_crop = !app->auto_crop;
-    AppSettings s = { app->theme, app->default_view_mode, i18n_get_setting(), app->auto_crop };
+    AppSettings s = { app->theme, app->default_view_mode, i18n_get_setting(), app->auto_crop, app->smart_dark_mode };
     storage_save_settings(&s);
     pdf_engine_set_auto_crop(app->engine, app->auto_crop);
     if (app_has_doc(app)) {
@@ -869,9 +869,18 @@ void app_toggle_auto_crop(AppState *app) {
     }
 }
 
+void app_toggle_smart_dark_mode(AppState *app) {
+    app->smart_dark_mode = !app->smart_dark_mode;
+    AppSettings s = { app->theme, app->default_view_mode, i18n_get_setting(), app->auto_crop, app->smart_dark_mode };
+    storage_save_settings(&s);
+    pdf_engine_set_smart_dark_mode(app->engine, app->smart_dark_mode);
+    sidebar_invalidate_thumbs(app->sidebar);
+    app_invalidate_viewport(app);
+}
+
 void app_cycle_theme(AppState *app) {
     app->theme = (ReadingTheme)(((int)app->theme + 1) % 3);
-    AppSettings s = { app->theme, app->default_view_mode, i18n_get_setting(), app->auto_crop };
+    AppSettings s = { app->theme, app->default_view_mode, i18n_get_setting(), app->auto_crop, app->smart_dark_mode };
     storage_save_settings(&s);
 
     if (app->edit_bg_brush) DeleteObject(app->edit_bg_brush);

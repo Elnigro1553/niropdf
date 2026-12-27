@@ -220,8 +220,12 @@ static bool draw_image_dict_raw(NrCtx *ctx, NiroSpan dict, NiroSpan raw) {
           niro_pdf_parse_int(v, &ih, NULL) && ih > 0 && ih <= 8192)) goto done;
     if (niro_pdf_dict_get(dict, "BitsPerComponent", &v) || niro_pdf_dict_get(dict, "BPC", &v))
         niro_pdf_parse_int(v, &bpc, NULL);
-    if (niro_pdf_dict_get(dict, "Mask", &v) || niro_pdf_dict_get(dict, "ImageMask", &v) || niro_pdf_dict_get(dict, "IM", &v))
-        goto done;
+    if (niro_pdf_dict_get(dict, "Mask", &v)) goto done;
+    if (niro_pdf_dict_get(dict, "ImageMask", &v) || niro_pdf_dict_get(dict, "IM", &v)) {
+        v = niro_pdf_skip_ws(v);
+        if (v.len >= 4 && memcmp(v.ptr, "true", 4) == 0) goto done;
+        /* /ImageMask false is a normal image — continue */
+    }
 
     NrGState *gs = &ctx->gs[ctx->gs_top];
     if (ctx->dry_run) {

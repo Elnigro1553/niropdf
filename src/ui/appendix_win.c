@@ -687,3 +687,189 @@ bool appendix_prompt_name(
     }
     return false;
 }
+
+typedef struct NotePromptState {
+    HWND edit;
+    HFONT font;
+    HBRUSH bg_br;
+    HBRUSH in_br;
+    ReadingTheme theme;
+    double dpi_scale;
+    uint8_t color_id;
+    bool accepted;
+    bool done;
+    wchar_t result[256];
+} NotePromptState;
+
+static COLORREF np_swatch_col(int i) {
+    static const COLORREF k[4] = { RGB(247,201,72), RGB(82,196,114), RGB(90,156,248), RGB(242,116,159) };
+    return k[i & 3];
+}
+
+static LRESULT CALLBACK NotePromptWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
+    NotePromptState *st = (NotePromptState *)GetWindowLongPtrW(hwnd, GWLP_USERDATA);
+    if (msg == WM_NCCREATE) {
+        st = (NotePromptState *)((CREATESTRUCTW *)lParam)->lpCreateParams;
+        SetWindowLongPtrW(hwnd, GWLP_USERDATA, (LONG_PTR)st);
+        return DefWindowProcW(hwnd, msg, wParam, lParam);
+    }
+    if (!st) return DefWindowProcW(hwnd, msg, wParam, lParam);
+    switch (msg) {
+        case WM_PAINT: {
+            PAINTSTRUCT ps; HDC hdc = BeginPaint(hwnd, &ps);
+            RECT rc; GetClientRect(hwnd, &rc);
+            ThemePalette pal = niro_get_palette(st->theme);
+            FillRect(hdc, &rc, st->bg_br);
+            RECT er; GetWindowRect(st->edit, &er);
+            MapWindowPoints(HWND_DESKTOP, hwnd, (LPPOINT)&er, 2);
+            RECT ib = { er.left - 4, er.top - 4, er.right + 4, er.bottom + 4 };
+            ui_draw_input_box(hdc, ib, pal, GetFocus() == st->edit, (int)lround(6.0 * st->dpi_scale));
+            int pad = (int)lround(16.0 * st->dpi_scale);
+            int sy = (int)lround(80.0 * st->dpi_scale);
+            int sz = (int)lround(24.0 * st->dpi_scale);
+            int gap = (int)lround(10.0 * st->dpi_scale);
+            for (int i = 0; i < 4; i++) {
+                RECT sr = { pad + i * (sz + gap), sy, pad + i * (sz + gap) + sz, sy + sz };
+                COLORREF bdr = (st->color_id == (uint8_t)i) ? pal.text_primary : pal.border_line;
+                ui_draw_round_rect(hdc, sr, (int)lround(6.0 * st->dpi_scale), np_swatch_col(i), bdr);
+                if (st->color_id == (uint8_t)i) {
+                    RECT ir = { sr.left + 2, sr.top + 2, sr.right - 2, sr.bottom - 2 };
+                    HPEN p = CreatePen(PS_SOLID, 2, pal.surface_bg);
+                    HPEN op = (HPEN)SelectObject(hdc, p);
+                    SelectObject(hdc, GetStockObject(NULL_BRUSH));
+                    RoundRect(hdc, ir.left, ir.top, ir.right, ir.bottom, 4, 4);
+                    SelectObject(hdc, op); DeleteObject(p);
+                }
+            }
+            EndPaint(hwnd, &ps);
+            return 0;
+        }
+        case WM_LBUTTONDOWN: {
+            int mx = (short)LOWORD(lParam), my = (short)HIWORD(lParam);
+            int pad = (int)lround(16.0 * st->dpi_scale);
+            int sy = (int)lround(80.0 * st->dpi_scale);
+            int sz = (int)lround(24.0 * st->dpi_scale);
+            int gap = (int)lround(10.0 * st->dpi_scale);
+            if (my >= sy && my <= sy + sz) {
+                for (int i = 0; i < 4; i++) {
+                    int x0 = pad + i * (sz + gap);
+                    if (mx >= x0 && mx <= x0 + sz) {
+                        st->color_id = (uint8_t)i;
+                        InvalidateRect(hwnd, NULL, FALSE);
+                        break;
+                    }
+                }
+            }
+            return 0;
+        }
+        case WM_DRAWITEM: {
+            const DRAWITEMSTRUCT *dis = (const DRAWITEMSTRUCT *)lParam;
+            ThemePalette pal = niro_get_palette(st->theme);
+            bool pressed = (dis->itemState & ODS_SELECTED) != 0;
+            bool hovered = ui_is_button_hovered(dis->hwndItem);
+            bool primary = (dis->CtlID == IDOK);
+            wchar_t t[32] = {0}; GetWindowTextW(dis->hwndItem, t, 32);
+            ui_draw_styled_button(dis->hDC, dis->rcItem, t, st->font, pal, pal.surface_bg,
+                                  hovered, pressed, primary, false, !primary, (int)lround(6.0 * st->dpi_scale));
+            return TRUE;
+        }
+        case WM_CTLCOLORSTATIC: {
+            ThemePalette pal = niro_get_palette(st->theme);
+            SetTextColor((HDC)wParam, pal.text_primary);
+            SetBkColor((HDC)wParam, pal.surface_bg);
+            return (LRESULT)st->bg_br;
+        }
+        case WM_CTLCOLOREDIT: {
+            ThemePalette pal = niro_get_palette(st->theme);
+            SetTextColor((HDC)wParam, pal.text_primary);
+            SetBkColor((HDC)wParam, pal.input_bg);
+            return (LRESULT)st->in_br;
+        }
+        case WM_ERASEBKGND: return 1;
+        case WM_COMMAND:
+            if (HIWORD(wParam) == EN_SETFOCUS || HIWORD(wParam) == EN_KILLFOCUS) { InvalidateRect(hwnd, NULL, FALSE); return 0; }
+            if (LOWORD(wParam) == IDOK) {
+                GetWindowTextW(st->edit, st->result, 256);
+                st->accepted = true;
+                st->done = true;
+                DestroyWindow(hwnd);
+                return 0;
+            }
+            if (LOWORD(wParam) == IDCANCEL) { st->accepted = false; st->done = true; DestroyWindow(hwnd); return 0; }
+            break;
+        case WM_CLOSE: st->done = true; DestroyWindow(hwnd); return 0;
+    }
+    return DefWindowProcW(hwnd, msg, wParam, lParam);
+}
+
+bool ui_prompt_note_dialog(
+    HWND owner,
+    int32_t page_number,
+    const wchar_t *default_text,
+    uint8_t default_color,
+    wchar_t *out_text,
+    size_t out_cap,
+    uint8_t *out_color,
+    ReadingTheme theme,
+    HFONT font,
+    double dpi_scale)
+{
+    static bool reg = false;
+    if (!reg) {
+        WNDCLASSEXW wc; memset(&wc, 0, sizeof(wc));
+        wc.cbSize = sizeof(wc); wc.lpfnWndProc = NotePromptWndProc;
+        wc.hInstance = GetModuleHandleW(NULL); wc.hCursor = LoadCursorW(NULL, IDC_ARROW);
+        wc.lpszClassName = L"NiroNotePrompt";
+        RegisterClassExW(&wc);
+        reg = true;
+    }
+    ThemePalette pal = niro_get_palette(theme);
+    NotePromptState st; memset(&st, 0, sizeof(st));
+    st.theme = theme; st.font = font; st.dpi_scale = dpi_scale;
+    st.color_id = (uint8_t)(default_color & 3);
+    st.bg_br = CreateSolidBrush(pal.surface_bg);
+    st.in_br = CreateSolidBrush(pal.input_bg);
+
+    int w = (int)lround(380.0 * dpi_scale);
+    int h = (int)lround(170.0 * dpi_scale);
+    RECT orc; GetWindowRect(owner, &orc);
+    HWND dlg = CreateWindowExW(
+        WS_EX_DLGMODALFRAME, L"NiroNotePrompt", i18n_tr(STR_NOTE_PROMPT_TITLE),
+        WS_POPUP | WS_CAPTION | WS_SYSMENU,
+        orc.left + ((orc.right - orc.left) - w) / 2, orc.top + ((orc.bottom - orc.top) - h) / 2, w, h,
+        owner, NULL, GetModuleHandleW(NULL), &st);
+    apply_dwm_theme(dlg, theme);
+
+    wchar_t label[128];
+    swprintf(label, 128, i18n_tr(STR_NOTE_PROMPT_LABEL_FMT), page_number);
+    int pad = (int)lround(16.0 * dpi_scale);
+    HWND lbl = CreateWindowW(L"STATIC", label, WS_CHILD | WS_VISIBLE, pad, pad, w - pad * 2 - 16, (int)lround(20.0 * dpi_scale), dlg, NULL, NULL, NULL);
+    st.edit = CreateWindowExW(0, L"EDIT", default_text ? default_text : L"", WS_CHILD | WS_VISIBLE | ES_AUTOHSCROLL | WS_TABSTOP, pad + 4, pad + (int)lround(29.0 * dpi_scale), w - pad * 2 - 24, (int)lround(18.0 * dpi_scale), dlg, NULL, NULL, NULL);
+    HWND okb = CreateWindowW(L"BUTTON", i18n_tr(STR_DLG_SAVE), WS_CHILD | WS_VISIBLE | BS_OWNERDRAW | WS_TABSTOP, w - pad - (int)lround(186.0 * dpi_scale), (int)lround(78.0 * dpi_scale), (int)lround(84.0 * dpi_scale), (int)lround(28.0 * dpi_scale), dlg, (HMENU)IDOK, NULL, NULL);
+    HWND cnb = CreateWindowW(L"BUTTON", i18n_tr(STR_DLG_CANCEL), WS_CHILD | WS_VISIBLE | BS_OWNERDRAW | WS_TABSTOP, w - pad - (int)lround(96.0 * dpi_scale), (int)lround(78.0 * dpi_scale), (int)lround(84.0 * dpi_scale), (int)lround(28.0 * dpi_scale), dlg, (HMENU)IDCANCEL, NULL, NULL);
+    ui_subclass_hover_button(okb); ui_subclass_hover_button(cnb);
+    SendMessageW(lbl, WM_SETFONT, (WPARAM)font, TRUE);
+    SendMessageW(st.edit, WM_SETFONT, (WPARAM)font, TRUE);
+    SendMessageW(okb, WM_SETFONT, (WPARAM)font, TRUE);
+    SendMessageW(cnb, WM_SETFONT, (WPARAM)font, TRUE);
+
+    EnableWindow(owner, FALSE);
+    ShowWindow(dlg, SW_SHOW);
+    SetFocus(st.edit);
+    SendMessageW(st.edit, EM_SETSEL, 0, -1);
+
+    MSG msg;
+    while (!st.done && GetMessageW(&msg, NULL, 0, 0) > 0) {
+        if (msg.message == WM_KEYDOWN && msg.wParam == VK_RETURN) { SendMessageW(dlg, WM_COMMAND, IDOK, 0); continue; }
+        if (msg.message == WM_KEYDOWN && msg.wParam == VK_ESCAPE) { SendMessageW(dlg, WM_COMMAND, IDCANCEL, 0); continue; }
+        TranslateMessage(&msg); DispatchMessageW(&msg);
+    }
+    EnableWindow(owner, TRUE); SetForegroundWindow(owner);
+    DeleteObject(st.bg_br); DeleteObject(st.in_br);
+    if (st.accepted) {
+        if (out_text && out_cap > 0) wcsncpy_s(out_text, out_cap, st.result, _TRUNCATE);
+        if (out_color) *out_color = st.color_id;
+        return true;
+    }
+    return false;
+}

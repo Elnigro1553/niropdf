@@ -131,7 +131,25 @@ void sb_update_thumb_scrollbar(SidebarState *sb) {
 }
 void sb_update_results_scrollbar(SidebarState *sb) {
     int32_t count = sb->search ? search_client_match_count(sb->search) : 0;
-    sb_update_virtual_scrollbar(sb->results, count, sb_spx(sb, RESULT_ITEM_H_LOGICAL), &sb->results_scroll_y);
+    int hdr_h = (count > 0) ? sb_spx(sb, RESULT_HDR_H_LOGICAL) : 0;
+    int item_h = sb_spx(sb, RESULT_ITEM_H_LOGICAL);
+    RECT rc; GetClientRect(sb->results, &rc);
+    int vh = (rc.bottom - rc.top) - hdr_h;
+    if (vh < 1) vh = 1;
+    double total_h = (double)count * (double)item_h;
+    int max_y = total_h > (double)vh ? (int)ceil(total_h - (double)vh) : 0;
+    if (sb->results_scroll_y < 0) sb->results_scroll_y = 0;
+    if (sb->results_scroll_y > max_y) sb->results_scroll_y = max_y;
+    const double MAX_SI = 100000000.0;
+    SCROLLINFO si; memset(&si, 0, sizeof(si)); si.cbSize = sizeof(si);
+    si.fMask = SIF_RANGE | SIF_PAGE | SIF_POS;
+    if (total_h > MAX_SI && total_h > 0.0) {
+        double r = MAX_SI / total_h;
+        si.nMin = 0; si.nMax = (int)MAX_SI; si.nPage = (UINT)((double)vh * r); si.nPos = (int)((double)sb->results_scroll_y * r);
+    } else {
+        si.nMin = 0; si.nMax = (int)ceil(total_h); si.nPage = (UINT)vh; si.nPos = sb->results_scroll_y;
+    }
+    SetScrollInfo(sb->results, SB_VERT, &si, TRUE);
 }
 
 void sb_update_tab0_visibility(SidebarState *sb) {

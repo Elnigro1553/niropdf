@@ -1,4 +1,5 @@
 #include "bench_internal.h"
+#include "updater.h"
 
 void bt_log(HANDLE h_out, const char *fmt, ...) {
     char buf[512];
@@ -436,7 +437,7 @@ int run_selftest(void) {
     bt_log(h_out, "=== NIROPDF v%s SELFTEST ===\n", NIRO_VERSION_STR_A);
 
     /* 1. Storage JSON round-trip & corruption resilience */
-    AppSettings s_in = { THEME_DARK, VIEW_CONTINUOUS, LANG_EN };
+    AppSettings s_in = { THEME_DARK, VIEW_CONTINUOUS, LANG_EN, false, true };
     storage_save_settings(&s_in);
     AppSettings s_out;
     storage_load_settings(&s_out);
@@ -1156,10 +1157,13 @@ int run_selftest(void) {
             pl_ok = ok0 && ok1 && ok2 && ok3 && ok4 &&
                     wcscmp(l0, L"i") == 0 && wcscmp(l1, L"ii") == 0 &&
                     wcscmp(l2, L"A-3") == 0 && wcscmp(l3, L"A-4") == 0 &&
-                    wcscmp(l4, L"A") == 0;
+                    wcscmp(l4, L"A") == 0 &&
+                    pdf_engine_find_page_by_label(e2, L"ii") == 1 &&
+                    pdf_engine_find_page_by_label(e2, L"A-4") == 3 &&
+                    pdf_engine_find_page_by_label(e2, L"nonexistent") == -1;
             pdf_engine_close(e2);
         }
-        ST_CHECK(pl_ok, "/PageLabels formats lowercase roman, prefixed decimal, and alpha");
+        ST_CHECK(pl_ok, "/PageLabels formats and reverse-looks up roman, prefixed decimal, and alpha");
 
         /* 17. Whole-word search rejects partial prefix 'jes' inside 'jesus' */
         bool ww_ok = false;
@@ -1198,6 +1202,45 @@ int run_selftest(void) {
              !niro_is_safe_release_url(L"https://evil.example.com/releases") &&
              !niro_is_safe_release_url(L"file:///C:/evil.exe"),
              "release URL validation restricts to repo releases with separator boundary");
+
+    /* Auto-updater host allowlist, assets[] JSON parser & native BCrypt SHA-256 verification */
+    {
+        char sha_hex[65] = {0};
+        const char *sample = "abc";
+        bool sha_ok = updater_compute_sha256_hex((const uint8_t *)sample, 3, sha_hex) &&
+                      strcmp(sha_hex, "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad") == 0;
+        const char *sums = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad  NiroPdf-Native-win-x64.zip\r\n";
+        bool ver_ok = sha_ok &&
+                      updater_verify_sha256_in_sums(sums, "NiroPdf-Native-win-x64.zip", sha_hex) &&
+                      !updater_verify_sha256_in_sums(sums, "NiroPdf-Native-win-x64.zip",
+                          "0000000000000000000000000000000000000000000000000000000000000000");
+        bool host_ok = updater_is_allowed_download_host(L"github.com") &&
+                       updater_is_allowed_download_host(L"objects.githubusercontent.com") &&
+                       updater_is_allowed_download_host(L"release-assets.githubusercontent.com") &&
+                       !updater_is_allowed_download_host(L"evil.example.com") &&
+                       !updater_is_allowed_download_host(L"github.com.evil.com");
+        const char *rj = "{\"tag_name\":\"v4.0.1\",\"assets\":["
+            "{\"name\":\"NiroPdf-Native-win-x64.zip\",\"browser_download_url\":\"https://github.com/a/p.zip\"},"
+            "{\"name\":\"NiroPdf-Native-Setup-4.0.1.zip\",\"browser_download_url\":\"https://github.com/a/s.zip\"},"
+            "{\"name\":\"SHA256SUMS.txt\",\"browser_download_url\":\"https://github.com/a/SHA256SUMS.txt\"}]}";
+        char an[128], au[512], su[512];
+        bool parse_ok = updater_parse_release_assets_json(rj, true, an, sizeof(an), au, sizeof(au), su, sizeof(su)) &&
+                        strcmp(an, "NiroPdf-Native-Setup-4.0.1.zip") == 0 &&
+                        strcmp(su, "https://github.com/a/SHA256SUMS.txt") == 0 &&
+                        updater_parse_release_assets_json(rj, false, an, sizeof(an), au, sizeof(au), su, sizeof(su)) &&
+                        strcmp(an, "NiroPdf-Native-win-x64.zip") == 0;
+        ST_CHECK(ver_ok && host_ok && parse_ok, "auto-updater BCrypt SHA-256, host allowlist & assets[] JSON parsing");
+    }
+
+    /* SmartDarkMode settings.json round-trip */
+    {
+        AppSettings sd_in = { THEME_DARK, VIEW_SINGLE_PAGE, LANG_ES, false, false };
+        storage_save_settings(&sd_in);
+        AppSettings sd_out; storage_load_settings(&sd_out);
+        ST_CHECK(!sd_out.smart_dark_mode, "storage settings.json round-trip (SmartDarkMode=false)");
+        sd_in.smart_dark_mode = true;
+        storage_save_settings(&sd_in);
+    }
 
     /* Quote/brace-aware JSON storage round-trip with {} and [] inside paths & names */
     HistoryEntry h_br; memset(&h_br, 0, sizeof(h_br));

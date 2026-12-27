@@ -205,45 +205,13 @@ NiroCoreDoc *niro_core_open(const wchar_t *path_w, bool *out_encrypted) {
             }
         }
     }
-    niro_buf_free(&tmp);
-    niro_buf_free(&scratch);
-
-    if (doc->page_count <= 0) {
-        niro_core_close(doc);
-        return NULL;
-    }
-    /* Shrink xref from power-of-2 down to exact max used object + 1 */
-    uint32_t max_used = 0;
-    for (uint32_t i = doc->xref_count; i > 0; i--) {
-        if ((doc->xref[i - 1] & XREF_TYPE_MASK) != XREF_FREE) {
-            max_used = i;
-            break;
-        }
-    }
-    if (max_used > 0 && max_used < doc->xref_count) {
-        uint64_t *sx = (uint64_t *)realloc(doc->xref, (size_t)max_used * sizeof(uint64_t));
-        if (sx) {
-            doc->xref = sx;
-            doc->xref_count = max_used;
-        }
-    }
-    if (doc->page_count < doc->page_cap) {
-        NiroPageInfo *sp = (NiroPageInfo *)realloc(doc->pages, (size_t)doc->page_count * sizeof(NiroPageInfo));
-        if (sp) {
-            doc->pages = sp;
-            doc->page_cap = doc->page_count;
-        }
-    }
-    build_page_hash(doc);
-    /* Parse optional /PageLabels number tree (0 bytes if absent) */
-    {
-        NiroBuf lrb = {0}, ltb = {0}, lsb = {0};
-        NiroSpan rbody = {0}, plv = {0}, pld = {0};
-        if (niro_core_get_obj(doc, doc->root_obj, &lrb, &rbody) &&
-            niro_pdf_dict_get(rbody, "PageLabels", &plv) &&
-            niro_core_resolve_val(doc, plv, &ltb, &pld)) {
+    /* Parse optional /PageLabels number tree while `root` is still valid in `scratch` (0 bytes if absent) */
+    if (root.len > 0) {
+        NiroSpan plv = {0}, pld = {0};
+        if (niro_pdf_dict_get(root, "PageLabels", &plv) &&
+            niro_core_resolve_val(doc, plv, &tmp, &pld)) {
             int32_t cap_r = 0;
-            /* Iterative DFS over /Kids / /Nums using small explicit stack */
+            NiroBuf lsb = {0};
             typedef struct { uint32_t obj; NiroSpan inline_d; bool is_ref; int depth; } PlFrame;
             PlFrame st[16]; int top = 0;
             st[top++] = (PlFrame){ 0, pld, false, 0 };
@@ -259,7 +227,7 @@ NiroCoreDoc *niro_core_open(const wchar_t *path_w, bool *out_encrypted) {
                     NiroSpan ac = rarr, ke = {0}, ve = {0};
                     while (doc->label_range_count < 256 && niro_pdf_array_next(&ac, &ke) && niro_pdf_array_next(&ac, &ve)) {
                         int64_t spg = 0;
-                        if (!niro_pdf_parse_int(ke, &spg, NULL) || spg < 0 || spg >= doc->page_count) continue;
+                        if (!niro_pdf_parse_int(ke, &spg, NULL) || spg < 0) continue;
                         NiroBuf vb = {0}; NiroSpan vd = {0};
                         if (!niro_core_resolve_val(doc, ve, &vb, &vd)) { niro_buf_free(&vb); continue; }
                         NiroPageLabelRange lr; memset(&lr, 0, sizeof(lr));
@@ -312,7 +280,7 @@ NiroCoreDoc *niro_core_open(const wchar_t *path_w, bool *out_encrypted) {
                 }
                 niro_buf_free(&fb);
             }
-            /* Keep ranges sorted by start_page (insertion sort) */
+            niro_buf_free(&lsb);
             for (int32_t i = 1; i < doc->label_range_count; i++) {
                 NiroPageLabelRange tmp_r = doc->label_ranges[i];
                 int32_t j = i - 1;
@@ -323,8 +291,37 @@ NiroCoreDoc *niro_core_open(const wchar_t *path_w, bool *out_encrypted) {
                 doc->label_ranges[j + 1] = tmp_r;
             }
         }
-        niro_buf_free(&lrb); niro_buf_free(&ltb); niro_buf_free(&lsb);
     }
+    niro_buf_free(&tmp);
+    niro_buf_free(&scratch);
+
+    if (doc->page_count <= 0) {
+        niro_core_close(doc);
+        return NULL;
+    }
+    /* Shrink xref from power-of-2 down to exact max used object + 1 */
+    uint32_t max_used = 0;
+    for (uint32_t i = doc->xref_count; i > 0; i--) {
+        if ((doc->xref[i - 1] & XREF_TYPE_MASK) != XREF_FREE) {
+            max_used = i;
+            break;
+        }
+    }
+    if (max_used > 0 && max_used < doc->xref_count) {
+        uint64_t *sx = (uint64_t *)realloc(doc->xref, (size_t)max_used * sizeof(uint64_t));
+        if (sx) {
+            doc->xref = sx;
+            doc->xref_count = max_used;
+        }
+    }
+    if (doc->page_count < doc->page_cap) {
+        NiroPageInfo *sp = (NiroPageInfo *)realloc(doc->pages, (size_t)doc->page_count * sizeof(NiroPageInfo));
+        if (sp) {
+            doc->pages = sp;
+            doc->page_cap = doc->page_count;
+        }
+    }
+    build_page_hash(doc);
     niro_core_trim_caches(doc);
     return doc;
 }
@@ -705,6 +702,17 @@ bool niro_core_format_page_label(const NiroCoreDoc *doc, int32_t page_index, wch
     }
     swprintf_s(out, cap, L"%s%s", pfx, body);
     return out[0] != L'\0';
+}
+
+int32_t niro_core_find_page_by_label(const NiroCoreDoc *doc, const wchar_t *label_w) {
+    if (!doc || !label_w || !label_w[0] || !doc->label_ranges || doc->label_range_count <= 0) return -1;
+    wchar_t buf[64];
+    for (int32_t i = 0; i < doc->page_count; i++) {
+        if (niro_core_format_page_label(doc, i, buf, 64) && _wcsicmp(buf, label_w) == 0) {
+            return i;
+        }
+    }
+    return -1;
 }
 
 PdfOutlineNode *niro_core_load_outline(const NiroCoreDoc *doc) {

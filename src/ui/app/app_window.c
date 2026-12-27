@@ -24,6 +24,7 @@ static LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM l
             app->theme = settings.theme;
             app->default_view_mode = settings.view_mode; /* Defaults to VIEW_SINGLE_PAGE */
             app->auto_crop = settings.auto_crop;
+            app->smart_dark_mode = settings.smart_dark_mode;
             app->view_mode = app->default_view_mode;
             app->zoom = 1.0;
             app->zoom_mode = ZOOM_FIT_WIDTH;
@@ -43,7 +44,7 @@ static LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM l
             app->btn_sidebar    = app_make_btn(hwnd, i18n_tr(STR_TB_PANEL), IDC_BTN_SIDEBAR);
             app->btn_open       = app_make_btn(hwnd, i18n_tr(STR_TB_OPEN), IDC_BTN_OPEN);
             app->btn_prev_page  = app_make_btn(hwnd, L"◄", IDC_BTN_PREV_PAGE);
-            app->edit_page      = CreateWindowExW(0, L"EDIT", L"", WS_CHILD | ES_NUMBER | ES_CENTER, 0, 0, 10, 10, hwnd, (HMENU)IDC_EDIT_PAGE, NULL, NULL);
+            app->edit_page      = CreateWindowExW(0, L"EDIT", L"", WS_CHILD | ES_AUTOHSCROLL | ES_CENTER, 0, 0, 10, 10, hwnd, (HMENU)IDC_EDIT_PAGE, NULL, NULL);
             app->lbl_total      = CreateWindowW(L"STATIC", L"/ 0", WS_CHILD | SS_LEFT, 0, 0, 10, 10, hwnd, (HMENU)IDC_STATIC_TOTAL, NULL, NULL);
             app->btn_next_page  = app_make_btn(hwnd, L"►", IDC_BTN_NEXT_PAGE);
             app->btn_zoom_out   = app_make_btn(hwnd, L"−", IDC_BTN_ZOOM_OUT);
@@ -66,6 +67,7 @@ static LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM l
 
             app->engine = pdf_engine_create(NIRO_MUPDF_STORE_BYTES);
             pdf_engine_set_auto_crop(app->engine, app->auto_crop);
+            pdf_engine_set_smart_dark_mode(app->engine, app->smart_dark_mode);
             app->search = search_client_create(hwnd);
             tabs_init(&app->tabs);
             app->sidebar = sidebar_create(hwnd, app->ui_font);
@@ -819,6 +821,7 @@ static LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM l
                 case IDM_MODE_TWO_PAGE:  app_set_view_mode(app, VIEW_TWO_PAGE); break;
                 case IDM_MODE_CONT:      app_set_view_mode(app, VIEW_CONTINUOUS); break;
                 case IDM_AUTO_CROP:      app_toggle_auto_crop(app); break;
+                case IDM_SMART_DARK:     app_toggle_smart_dark_mode(app); break;
                 case IDC_BTN_SEARCH:     app_toggle_search_bar(app, !app->search_bar_visible); break;
                 case IDC_SO_CLOSE:       app_toggle_search_bar(app, false); break;
                 case IDC_SO_PREV:        app_jump_to_match(app, app->active_match - 1); break;
@@ -966,12 +969,21 @@ static LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM l
                     MessageBoxW(hwnd, res->error_msg[0] ? res->error_msg : i18n_tr(STR_MSG_UPDATE_ERR), NIRO_APP_NAME, MB_OK | MB_ICONWARNING);
                 } else if (res->has_update) {
                     wchar_t msgbuf[512];
-                    swprintf(msgbuf, 512, i18n_tr(STR_MSG_UPDATE_AVAIL_FMT), res->latest_tag, NIRO_VERSION_STR);
-                    if (MessageBoxW(hwnd, msgbuf, NIRO_APP_NAME, MB_YESNO | MB_ICONINFORMATION) == IDYES) {
-                        const wchar_t *safe_url = niro_is_safe_release_url(res->release_url)
-                            ? res->release_url
-                            : L"https://github.com/Elnigro1553/niropdf/releases";
-                        ShellExecuteW(hwnd, L"open", safe_url, NULL, NULL, SW_SHOWNORMAL);
+                    if (res->asset_url[0] && res->sha256_url[0]) {
+                        swprintf(msgbuf, 512, i18n_tr(STR_MSG_UPDATE_AVAIL_AUTO_FMT), res->latest_tag, NIRO_VERSION_STR);
+                        if (MessageBoxW(hwnd, msgbuf, NIRO_APP_NAME, MB_YESNO | MB_ICONINFORMATION) == IDYES) {
+                            wcscpy_s(app->status_override, 256, i18n_tr(STR_MSG_UPDATE_DOWNLOADING));
+                            app_invalidate_statusbar(app);
+                            updater_download_and_apply_async(hwnd, res);
+                        }
+                    } else {
+                        swprintf(msgbuf, 512, i18n_tr(STR_MSG_UPDATE_AVAIL_FMT), res->latest_tag, NIRO_VERSION_STR);
+                        if (MessageBoxW(hwnd, msgbuf, NIRO_APP_NAME, MB_YESNO | MB_ICONINFORMATION) == IDYES) {
+                            const wchar_t *safe_url = niro_is_safe_release_url(res->release_url)
+                                ? res->release_url
+                                : L"https://github.com/Elnigro1553/niropdf/releases";
+                            ShellExecuteW(hwnd, L"open", safe_url, NULL, NULL, SW_SHOWNORMAL);
+                        }
                     }
                 } else {
                     wchar_t msgbuf[256];
@@ -979,6 +991,23 @@ static LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM l
                     MessageBoxW(hwnd, msgbuf, NIRO_APP_NAME, MB_OK | MB_ICONINFORMATION);
                 }
                 free(res);
+            }
+            return 0;
+        }
+
+        case WM_APP_UPDATE_APPLY_STATUS: {
+            UpdateApplyResult *ar = (UpdateApplyResult *)lParam;
+            if (ar) {
+                if (ar->ok && ar->should_exit) {
+                    wcscpy_s(app->status_override, 256, i18n_tr(STR_MSG_UPDATE_INSTALLING));
+                    app_invalidate_statusbar(app);
+                    PostMessageW(hwnd, WM_CLOSE, 0, 0);
+                } else {
+                    app->status_override[0] = L'\0';
+                    app_invalidate_statusbar(app);
+                    MessageBoxW(hwnd, ar->error_msg[0] ? ar->error_msg : i18n_tr(STR_MSG_UPDATE_ERR), NIRO_APP_NAME, MB_OK | MB_ICONWARNING);
+                }
+                free(ar);
             }
             return 0;
         }
@@ -1267,10 +1296,15 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPWSTR lpCmdLi
             }
 
             if (msg.wParam == VK_RETURN && focus == app.edit_page) {
-                wchar_t buf[32] = {0};
-                GetWindowTextW(app.edit_page, buf, 32);
-                int p = _wtoi(buf);
-                if (p >= 1) app_go_to_page(&app, p - 1, false, true);
+                wchar_t buf[64] = {0};
+                GetWindowTextW(app.edit_page, buf, 64);
+                int32_t lbl_pg = pdf_engine_find_page_by_label(app.engine, buf);
+                if (lbl_pg >= 0) {
+                    app_go_to_page(&app, lbl_pg, false, true);
+                } else {
+                    int p = _wtoi(buf);
+                    if (p >= 1) app_go_to_page(&app, p - 1, false, true);
+                }
                 SetFocus(hwnd);
                 continue;
             }
