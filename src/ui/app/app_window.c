@@ -644,6 +644,7 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPWSTR lpCmdLi
         return code;
     }
 
+    updater_recover_leftovers_in_dir(NULL);
     app_enable_dpi_awareness();
 
     /* Single-instance forwarding: open new PDFs as a tab in the existing window */

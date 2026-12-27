@@ -179,6 +179,29 @@ int bt_run_fuzz_corpus(HANDLE h_out, const wchar_t *test_dir) {
                       !updater_verify_sha256_in_sums("", "a.zip", "0000000000000000000000000000000000000000000000000000000000000000");
         if (upd_ok) bt_log(h_out, "[PASS] updater JSON/host/SHA-256 malformed input fuzz checks\n");
         else { bt_log(h_out, "[FAIL] updater malformed input fuzz checks\n"); fails++; }
+
+        /* Simulate power-cut mid-update: stale .new + missing niro_fallback.exe with .bak + leftover .bak */
+        wchar_t rdir[MAX_PATH * 2]; swprintf(rdir, MAX_PATH * 2, L"%s\\upd_rec", test_dir);
+        CreateDirectoryW(rdir, NULL);
+        wchar_t f_new[MAX_PATH * 2], f_fb[MAX_PATH * 2], f_fbbak[MAX_PATH * 2], f_sig[MAX_PATH * 2], f_sigbak[MAX_PATH * 2];
+        swprintf(f_new, MAX_PATH * 2, L"%s\\niropdf.exe.new", rdir);
+        swprintf(f_fb, MAX_PATH * 2, L"%s\\niro_fallback.exe", rdir);
+        swprintf(f_fbbak, MAX_PATH * 2, L"%s\\niro_fallback.exe.bak", rdir);
+        swprintf(f_sig, MAX_PATH * 2, L"%s\\niro_sig.dll", rdir);
+        swprintf(f_sigbak, MAX_PATH * 2, L"%s\\niro_sig.dll.bak", rdir);
+        fuzz_write_file(f_new, "half", 4);
+        fuzz_write_file(f_fbbak, "good_fb", 7);
+        fuzz_write_file(f_sig, "new_sig", 7);
+        fuzz_write_file(f_sigbak, "old_sig", 7);
+        updater_recover_leftovers_in_dir(rdir);
+        bool rec_ok = (GetFileAttributesW(f_new) == INVALID_FILE_ATTRIBUTES) &&
+                      (GetFileAttributesW(f_fb) != INVALID_FILE_ATTRIBUTES) &&
+                      (GetFileAttributesW(f_fbbak) == INVALID_FILE_ATTRIBUTES) &&
+                      (GetFileAttributesW(f_sig) != INVALID_FILE_ATTRIBUTES) &&
+                      (GetFileAttributesW(f_sigbak) == INVALID_FILE_ATTRIBUTES);
+        DeleteFileW(f_fb); DeleteFileW(f_sig); RemoveDirectoryW(rdir);
+        if (rec_ok) bt_log(h_out, "[PASS] updater crash recovery restores .bak & cleans stale .new/.bak\n");
+        else { bt_log(h_out, "[FAIL] updater crash recovery\n"); fails++; }
     }
 
     /* 3. /XFA detection check (exact computed xref offsets) */

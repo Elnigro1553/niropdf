@@ -29,6 +29,7 @@ void updater_check_async(HWND notify_hwnd);
 void updater_download_and_apply_async(HWND notify_hwnd, const UpdateCheckResult *info);
 
 /* Testable helpers (used by --selftest) */
+void updater_recover_leftovers_in_dir(const wchar_t *app_dir_or_null);
 bool updater_is_allowed_download_host(const wchar_t *host);
 bool updater_compute_sha256_hex(const uint8_t *data, size_t len, char out_hex[65]);
 bool updater_verify_sha256_in_sums(const char *sums_txt, const char *asset_name, const char *actual_hex);

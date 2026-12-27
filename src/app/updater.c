@@ -486,7 +486,9 @@ static DWORD WINAPI updater_apply_proc(LPVOID param) {
 
     HANDLE hf = CreateFileW(zpath, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
     if (hf == INVALID_HANDLE_VALUE) { wcscpy_s(ar->error_msg, 256, L"No se pudo escribir el archivo temporal."); goto done; }
-    DWORD wr = 0; BOOL wok = WriteFile(hf, zip_buf, (DWORD)zip_len, &wr, NULL); CloseHandle(hf);
+    DWORD wr = 0; BOOL wok = WriteFile(hf, zip_buf, (DWORD)zip_len, &wr, NULL);
+    if (wok) FlushFileBuffers(hf);
+    CloseHandle(hf);
     if (!wok || wr != (DWORD)zip_len) { DeleteFileW(zpath); wcscpy_s(ar->error_msg, 256, L"Error escribiendo actualizacion."); goto done; }
 
     /* Extract using built-in Windows 10/11 tar.exe */
@@ -519,30 +521,69 @@ static DWORD WINAPI updater_apply_proc(LPVOID param) {
         CloseHandle(pi.hThread); CloseHandle(pi.hProcess);
         ar->ok = true; ar->should_exit = true;
     } else {
-        /* Portable in-place update via hidden helper script waiting for current PID to exit */
+        /* Portable atomic update: stage *.new + size check -> backup *.bak -> atomic move /Y -> rollback on failure */
         wchar_t exe[MAX_PATH * 2] = {0}, app_dir[MAX_PATH * 2] = {0}, bat[MAX_PATH * 2];
         GetModuleFileNameW(NULL, exe, MAX_PATH * 2);
         wcscpy_s(app_dir, MAX_PATH * 2, exe);
         wchar_t *sl = wcsrchr(app_dir, L'\\'); if (sl) *sl = L'\0';
         swprintf_s(bat, MAX_PATH * 2, L"%s\\apply_update.cmd", udir);
-        char btxt[2048];
+        char btxt[4096];
         char *s8 = niro_wide_to_utf8(sdir), *a8 = niro_wide_to_utf8(app_dir), *e8 = niro_wide_to_utf8(exe), *u8 = niro_wide_to_utf8(udir);
         int bn = snprintf(btxt, sizeof(btxt),
             "@echo off\r\n"
+            "chcp 65001 >NUL\r\n"
+            "setlocal enabledelayedexpansion\r\n"
+            "set \"PID=%lu\"\r\n"
+            "set \"SRC=%s\"\r\n"
+            "set \"DST=%s\"\r\n"
+            "set \"TRIES=0\"\r\n"
             ":wait\r\n"
-            "tasklist /FI \"PID eq %lu\" 2>NUL | find \"%lu\" >NUL\r\n"
-            "if not errorlevel 1 (timeout /t 1 /nobreak >NUL & goto wait)\r\n"
-            "copy /Y \"%s\\niropdf.exe\" \"%s\\niropdf.exe\" >NUL\r\n"
-            "if exist \"%s\\niro_fallback.exe\" copy /Y \"%s\\niro_fallback.exe\" \"%s\\niro_fallback.exe\" >NUL\r\n"
-            "if exist \"%s\\niro_sig.dll\" copy /Y \"%s\\niro_sig.dll\" \"%s\\niro_sig.dll\" >NUL\r\n"
+            "set /a TRIES+=1\r\n"
+            "if !TRIES! GTR 30 goto :relaunch\r\n"
+            "tasklist /NH /FO CSV /FI \"PID eq !PID!\" 2>NUL | findstr /C:\"\\\"!PID!\\\"\" >NUL\r\n"
+            "if not errorlevel 1 (timeout /t 1 /nobreak >NUL & goto :wait)\r\n"
+            "for %%%%F in (niropdf.exe niro_fallback.exe niro_sig.dll) do (\r\n"
+            "  if exist \"!SRC!\\%%%%F\" (\r\n"
+            "    copy /Y \"!SRC!\\%%%%F\" \"!DST!\\%%%%F.new\" >NUL\r\n"
+            "    if errorlevel 1 goto :fail_stage\r\n"
+            "    for %%%%A in (\"!SRC!\\%%%%F\") do set \"S1=%%%%~zA\"\r\n"
+            "    for %%%%A in (\"!DST!\\%%%%F.new\") do set \"S2=%%%%~zA\"\r\n"
+            "    if \"!S1!\"==\"\" goto :fail_stage\r\n"
+            "    if not \"!S1!\"==\"!S2!\" goto :fail_stage\r\n"
+            "  )\r\n"
+            ")\r\n"
+            "for %%%%F in (niropdf.exe niro_fallback.exe niro_sig.dll) do (\r\n"
+            "  if exist \"!DST!\\%%%%F.new\" (\r\n"
+            "    if exist \"!DST!\\%%%%F\" (\r\n"
+            "      move /Y \"!DST!\\%%%%F\" \"!DST!\\%%%%F.bak\" >NUL\r\n"
+            "      if errorlevel 1 goto :rollback\r\n"
+            "    )\r\n"
+            "    move /Y \"!DST!\\%%%%F.new\" \"!DST!\\%%%%F\" >NUL\r\n"
+            "    if errorlevel 1 goto :rollback\r\n"
+            "  )\r\n"
+            ")\r\n"
+            "for %%%%F in (niropdf.exe niro_fallback.exe niro_sig.dll) do (\r\n"
+            "  if exist \"!DST!\\%%%%F.bak\" del /F /Q \"!DST!\\%%%%F.bak\" >NUL\r\n"
+            ")\r\n"
+            "goto :relaunch\r\n"
+            ":rollback\r\n"
+            "for %%%%F in (niropdf.exe niro_fallback.exe niro_sig.dll) do (\r\n"
+            "  if exist \"!DST!\\%%%%F.bak\" move /Y \"!DST!\\%%%%F.bak\" \"!DST!\\%%%%F\" >NUL\r\n"
+            ")\r\n"
+            ":fail_stage\r\n"
+            "for %%%%F in (niropdf.exe niro_fallback.exe niro_sig.dll) do (\r\n"
+            "  if exist \"!DST!\\%%%%F.new\" del /F /Q \"!DST!\\%%%%F.new\" >NUL\r\n"
+            ")\r\n"
+            ":relaunch\r\n"
             "start \"\" \"%s\"\r\n"
             "rmdir /S /Q \"%s\"\r\n",
-            (unsigned long)GetCurrentProcessId(), (unsigned long)GetCurrentProcessId(),
-            s8, a8, s8, s8, a8, s8, s8, a8, e8, u8);
+            (unsigned long)GetCurrentProcessId(), s8, a8, e8, u8);
         free(s8); free(a8); free(e8); free(u8);
         HANDLE hb = CreateFileW(bat, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
         if (hb == INVALID_HANDLE_VALUE) { wcscpy_s(ar->error_msg, 256, L"No se pudo preparar reinicio."); goto done; }
-        DWORD bw = 0; WriteFile(hb, btxt, (DWORD)(bn > 0 ? bn : 0), &bw, NULL); CloseHandle(hb);
+        DWORD bw = 0; WriteFile(hb, btxt, (DWORD)(bn > 0 ? bn : 0), &bw, NULL);
+        FlushFileBuffers(hb);
+        CloseHandle(hb);
         wchar_t cmd[MAX_PATH * 2 + 32];
         swprintf_s(cmd, MAX_PATH * 2 + 32, L"cmd.exe /c \"%s\"", bat);
         memset(&si, 0, sizeof(si)); si.cb = sizeof(si); memset(&pi, 0, sizeof(pi));
@@ -561,6 +602,34 @@ done:
     else free(ar);
     free(ac);
     return 0;
+}
+
+void updater_recover_leftovers_in_dir(const wchar_t *app_dir_or_null) {
+    wchar_t dir[MAX_PATH * 2] = {0};
+    if (app_dir_or_null && app_dir_or_null[0]) {
+        wcsncpy_s(dir, MAX_PATH * 2, app_dir_or_null, _TRUNCATE);
+    } else {
+        DWORD n = GetModuleFileNameW(NULL, dir, MAX_PATH * 2);
+        if (n == 0 || n >= MAX_PATH * 2) return;
+        wchar_t *sl = wcsrchr(dir, L'\\');
+        if (!sl) return;
+        *sl = L'\0';
+    }
+    static const wchar_t *const files[3] = { L"niropdf.exe", L"niro_fallback.exe", L"niro_sig.dll" };
+    for (int i = 0; i < 3; i++) {
+        wchar_t live[MAX_PATH * 2], pnew[MAX_PATH * 2], pbak[MAX_PATH * 2];
+        swprintf_s(live, MAX_PATH * 2, L"%s\\%s", dir, files[i]);
+        swprintf_s(pnew, MAX_PATH * 2, L"%s\\%s.new", dir, files[i]);
+        swprintf_s(pbak, MAX_PATH * 2, L"%s\\%s.bak", dir, files[i]);
+        DeleteFileW(pnew);
+        if (GetFileAttributesW(pbak) != INVALID_FILE_ATTRIBUTES) {
+            if (GetFileAttributesW(live) == INVALID_FILE_ATTRIBUTES) {
+                MoveFileExW(pbak, live, MOVEFILE_REPLACE_EXISTING);
+            } else {
+                DeleteFileW(pbak);
+            }
+        }
+    }
 }
 
 void updater_check_async(HWND notify_hwnd) {
