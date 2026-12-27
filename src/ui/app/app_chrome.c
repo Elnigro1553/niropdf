@@ -1,4 +1,6 @@
 #include "app_internal.h"
+#include "niro_core.h"
+#include "niro_search.h"
 
 /* --- Custom painted chrome: Tab bar, Home screen, Status bar, Owner-draw buttons --- */
 
@@ -251,6 +253,106 @@ void app_export_notes_markdown(AppState *app) {
     CloseHandle(hf);
     wcscpy_s(app->status_override, 256, i18n_tr(STR_STATUS_NOTES_EXPORTED));
     app_invalidate_statusbar(app);
+}
+
+void app_export_notes_json(AppState *app) {
+    if (!app_has_doc(app) || !app->notes || app->note_count <= 0) return;
+    wchar_t save_path[MAX_PATH * 2] = L"notas_niropdf.json";
+    OPENFILENAMEW ofn; memset(&ofn, 0, sizeof(ofn));
+    ofn.lStructSize = sizeof(ofn); ofn.hwndOwner = app->hwnd;
+    ofn.lpstrFilter = L"JSON (*.json)\0*.json\0All (*.*)\0*.*\0";
+    ofn.lpstrFile = save_path; ofn.nMaxFile = MAX_PATH * 2;
+    ofn.lpstrDefExt = L"json"; ofn.Flags = OFN_OVERWRITEPROMPT | OFN_NOCHANGEDIR;
+    if (!GetSaveFileNameW(&ofn)) return;
+    if (storage_export_notes_json_file(save_path, app->notes, app->note_count)) {
+        wcscpy_s(app->status_override, 256, i18n_tr(STR_STATUS_NOTES_EXPORTED));
+        app_invalidate_statusbar(app);
+    }
+}
+
+void app_import_notes_json(AppState *app) {
+    if (!app_has_doc(app)) return;
+    wchar_t open_path[MAX_PATH * 2] = {0};
+    OPENFILENAMEW ofn; memset(&ofn, 0, sizeof(ofn));
+    ofn.lStructSize = sizeof(ofn); ofn.hwndOwner = app->hwnd;
+    ofn.lpstrFilter = L"JSON (*.json)\0*.json\0All (*.*)\0*.*\0";
+    ofn.lpstrFile = open_path; ofn.nMaxFile = MAX_PATH * 2;
+    ofn.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR;
+    if (!GetOpenFileNameW(&ofn)) return;
+    int32_t room = NIRO_MAX_NOTES - app->note_count;
+    if (room <= 0) return;
+    StudyNote *tmp = (StudyNote *)calloc((size_t)room, sizeof(StudyNote));
+    if (!tmp) return;
+    int32_t got = storage_import_notes_json_file(open_path, tmp, room, app->viewport.page_count);
+    if (got > 0) {
+        StudyNote *nn = (StudyNote *)realloc(app->notes, (size_t)(app->note_count + got) * sizeof(StudyNote));
+        if (nn) {
+            app->notes = nn;
+            memcpy(app->notes + app->note_count, tmp, (size_t)got * sizeof(StudyNote));
+            app->note_count += got;
+            storage_save_notes(pdf_engine_path(app->engine), app->notes, app->note_count);
+            app_sync_notes_to_engine(app);
+            app_invalidate_viewport(app);
+        }
+    }
+    free(tmp);
+}
+
+void app_search_all_open_tabs(AppState *app) {
+    if (app->tabs.count <= 0) return;
+    wchar_t q[128] = {0};
+    if (!appendix_prompt_name(app->hwnd, app->tabs.count, L"", q, 128, app->theme, app->ui_font, app->dpi_scale) || !q[0]) return;
+    /* Normalize query once (accent-insensitive) */
+    uint32_t qn[128]; size_t qlen = 0;
+    for (size_t i = 0; q[i] && qlen < 128; i++) qn[qlen++] = niro_normalize_char((uint32_t)q[i], false);
+    if (qlen == 0) return;
+
+    HMENU menu = CreatePopupMenu();
+    typedef struct { int32_t tab; int32_t page; } TabHit;
+    TabHit hits[40]; int nh = 0;
+
+    NiroSearchScratch sc; niro_search_scratch_init(&sc);
+    NiroCharVec vec = {0};
+    for (int32_t ti = 0; ti < app->tabs.count && nh < 40; ti++) {
+        bool enc = false;
+        NiroCoreDoc *doc = niro_core_open(app->tabs.items[ti].file_path, &enc);
+        if (!doc) continue;
+        int32_t pc = niro_core_page_count(doc);
+        int32_t found_in_tab = 0;
+        for (int32_t p = 0; p < pc && found_in_tab < 5 && nh < 40; p++) {
+            if (!niro_search_extract_page(doc, p, false, true, &sc, &vec) || vec.len < qlen) continue;
+            for (size_t k = 0; k + qlen <= vec.len; k++) {
+                if (vec.items[k].norm_cp != qn[0]) continue;
+                bool ok = true;
+                for (size_t j = 1; j < qlen; j++) if (vec.items[k + j].norm_cp != qn[j]) { ok = false; break; }
+                if (ok) {
+                    wchar_t lbl[200];
+                    swprintf_s(lbl, 200, L"%s — p.%d", app->tabs.items[ti].file_name, p + 1);
+                    AppendMenuW(menu, MF_STRING, 5000 + nh, lbl);
+                    hits[nh++] = (TabHit){ ti, p };
+                    found_in_tab++;
+                    break;
+                }
+            }
+        }
+        niro_core_close(doc);
+    }
+    niro_char_vec_free(&vec); niro_search_scratch_free(&sc);
+
+    if (nh == 0) {
+        DestroyMenu(menu);
+        wcscpy_s(app->status_override, 256, L"Sin coincidencias en pestañas abiertas.");
+        app_invalidate_statusbar(app);
+        return;
+    }
+    POINT pt; GetCursorPos(&pt);
+    int cmd = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_LEFTALIGN, pt.x, pt.y, 0, app->hwnd, NULL);
+    DestroyMenu(menu);
+    if (cmd >= 5000 && cmd < 5000 + nh) {
+        TabHit h = hits[cmd - 5000];
+        if (h.tab != app->tabs.active_index) app_switch_to_tab(app, h.tab);
+        app_go_to_page(app, h.page, false, true);
+    }
 }
 
 void app_toggle_snapshot_mode(AppState *app) {
@@ -778,7 +880,10 @@ void app_show_page_context_menu(AppState *app, int screen_x, int screen_y) {
     }
     AppendMenuW(menu, MF_STRING, IDM_PRINT, i18n_tr(STR_CTX_PRINT));
     AppendMenuW(menu, MF_STRING, IDM_SNAPSHOT, i18n_tr(STR_CTX_SNAPSHOT));
+    AppendMenuW(menu, MF_STRING, IDM_SEARCH_ALL_TABS, i18n_tr(STR_CTX_SEARCH_ALL_TABS));
     AppendMenuW(menu, MF_STRING, IDM_REVEAL_FILE, i18n_tr(STR_CTX_REVEAL_FILE));
+    if (app->note_count > 0) AppendMenuW(menu, MF_STRING, IDM_NOTES_EXP_JSON, i18n_tr(STR_CTX_NOTES_EXPORT_JSON));
+    AppendMenuW(menu, MF_STRING, IDM_NOTES_IMP_JSON, i18n_tr(STR_CTX_NOTES_IMPORT_JSON));
     if (pdf_engine_has_sig(app->engine)) {
         AppendMenuW(menu, MF_STRING, IDM_VERIFY_SIG, i18n_tr(STR_CTX_VERIFY_SIG));
     }

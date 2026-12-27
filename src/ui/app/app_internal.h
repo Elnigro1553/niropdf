@@ -59,6 +59,9 @@
 #define IDM_SNAPSHOT        2016
 #define IDM_VERIFY_SIG      2017
 #define IDM_SMART_DARK      2018
+#define IDM_SEARCH_ALL_TABS 2019
+#define IDM_NOTES_EXP_JSON  2020
+#define IDM_NOTES_IMP_JSON  2021
 #define IDM_AP_OPEN_BASE    2100
 #define IDM_AP_DEL_BASE     2200
 #define IDM_SESS_START_BASE 2300
@@ -141,6 +144,8 @@ typedef struct AppState {
     int32_t last_displayed_page;
     wchar_t status_override[256];
     bool hover_note_active;
+    int32_t hover_link_page;
+    wchar_t hover_link_preview[96];
 
     /* Region snapshot (Ctrl+Shift+S) */
     bool snapshot_mode;
@@ -268,6 +273,9 @@ void app_edit_note_index(AppState *app, int32_t idx);
 void app_set_note_color_index(AppState *app, int32_t idx, uint8_t color_id);
 void app_delete_note_index(AppState *app, int32_t idx);
 void app_export_notes_markdown(AppState *app);
+void app_export_notes_json(AppState *app);
+void app_import_notes_json(AppState *app);
+void app_search_all_open_tabs(AppState *app);
 void app_clear_notes_on_current_page(AppState *app);
 void app_toggle_snapshot_mode(AppState *app);
 void app_copy_snapshot_rect(AppState *app, RECT vr_rel);

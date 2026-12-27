@@ -204,45 +204,81 @@ bool pdf_engine_has_sig(const PdfEngineState *eng) {
     return eng && eng->core && niro_core_has_sig(eng->core);
 }
 
-bool pdf_engine_verify_first_sig(const PdfEngineState *eng, int32_t *out_status, wchar_t *out_summary, size_t cap) {
+bool pdf_engine_verify_all_sigs(const PdfEngineState *eng, int32_t *out_status, wchar_t *out_summary, size_t cap) {
     if (out_status) *out_status = NIRO_SIG_ERROR;
     if (out_summary && cap > 0) out_summary[0] = L'\0';
     if (!eng || !eng->core || !niro_core_has_sig(eng->core)) return false;
 
-    int64_t br[4] = {0};
-    NiroBuf der = {0};
-    bool got = niro_core_get_first_sig(eng->core, br, &der);
-    if (!got) {
-        niro_buf_free(&der);
-        if (out_summary && cap > 0) wcscpy_s(out_summary, cap, L"No se pudo extraer /ByteRange o /Contents.");
+    int32_t total = niro_core_count_sigs(eng->core);
+    if (total <= 0) {
+        if (out_summary && cap > 0) wcscpy_s(out_summary, cap, L"No se encontraron firmas verificables.");
         return false;
     }
 
     wchar_t dll_path[MAX_PATH * 2] = {0};
     DWORD n = GetModuleFileNameW(NULL, dll_path, MAX_PATH * 2);
     wchar_t *sl = (n > 0 && n < MAX_PATH * 2) ? wcsrchr(dll_path, L'\\') : NULL;
-    if (!sl) { niro_buf_free(&der); return false; }
+    if (!sl) return false;
     wcscpy_s(sl + 1, (size_t)(MAX_PATH * 2 - (sl + 1 - dll_path)), L"niro_sig.dll");
 
     HMODULE hmod = LoadLibraryW(dll_path);
     if (!hmod) {
-        niro_buf_free(&der);
         if (out_summary && cap > 0) wcscpy_s(out_summary, cap, L"Plugin opcional niro_sig.dll no instalado.");
         return false;
     }
     NiroSigVerifyFn fn = (NiroSigVerifyFn)GetProcAddress(hmod, "niro_sig_verify_file");
-    NiroSigResult res; memset(&res, 0, sizeof(res));
-    int st = fn ? fn(niro_core_path(eng->core), br[0], br[1], br[2], br[3], der.data, der.len, &res) : NIRO_SIG_ERROR;
+    int32_t worst = NIRO_SIG_VALID;
+    size_t pos = 0;
+    NiroBuf der = {0};
+
+    for (int32_t i = 0; i < total && fn; i++) {
+        NiroSigMeta meta;
+        if (!niro_core_get_sig_at(eng->core, i, &meta, &der)) continue;
+        NiroSigResult res; memset(&res, 0, sizeof(res));
+        int st = fn(niro_core_path(eng->core), meta.br[0], meta.br[1], meta.br[2], meta.br[3], der.data, der.len, &res);
+        if (i == 0 || st > worst || st < 0) worst = st;
+        if (out_summary && cap > pos + 1) {
+            int w = swprintf_s(out_summary + pos, cap - pos,
+                L"%s#%d: %s — %s%s%s%s%s%s%s\r\n",
+                i > 0 ? L"\r\n" : L"", i + 1,
+                res.signer_name[0] ? res.signer_name : L"(Desconocido)",
+                res.detail[0] ? res.detail : L"Error",
+                meta.reason[0] ? L" | Motivo: " : L"", meta.reason,
+                meta.location[0] ? L" | Lugar: " : L"", meta.location,
+                meta.date[0] ? L" | Fecha: " : L"", meta.date);
+            if (w > 0) pos += (size_t)w;
+        }
+    }
     FreeLibrary(hmod);
     niro_buf_free(&der);
-    if (out_status) *out_status = st;
-    if (out_summary && cap > 0) {
-        if (res.signer_name[0])
-            swprintf_s(out_summary, cap, L"%s — %s", res.signer_name, res.detail);
-        else
-            wcscpy_s(out_summary, cap, res.detail[0] ? res.detail : L"Error al verificar firma.");
-    }
+    if (out_status) *out_status = worst;
     return true;
+}
+
+bool pdf_engine_verify_first_sig(const PdfEngineState *eng, int32_t *out_status, wchar_t *out_summary, size_t cap) {
+    return pdf_engine_verify_all_sigs(eng, out_status, out_summary, cap);
+}
+
+bool pdf_engine_get_page_preview(PdfEngineState *eng, int32_t page_index, wchar_t *out_preview, size_t cap) {
+    if (!out_preview || cap < 2) return false;
+    out_preview[0] = L'\0';
+    if (!eng || !eng->core || page_index < 0 || page_index >= eng->page_count) return false;
+    NiroSearchScratch sc; niro_search_scratch_init(&sc);
+    NiroCharVec vec = {0};
+    bool ok = niro_search_extract_page(eng->core, page_index, true, true, &sc, &vec) && vec.len > 0;
+    if (ok) {
+        size_t pos = 0;
+        for (size_t i = 0; i < vec.len && pos + 2 < cap; i++) {
+            uint32_t cp = vec.items[i].orig_cp ? vec.items[i].orig_cp : vec.items[i].norm_cp;
+            if (cp == 0 || cp == '\r' || cp == '\n') cp = ' ';
+            if (cp <= 0xFFFF) out_preview[pos++] = (wchar_t)cp;
+        }
+        while (pos > 0 && out_preview[pos - 1] == L' ') pos--;
+        out_preview[pos] = L'\0';
+    }
+    niro_char_vec_free(&vec);
+    niro_search_scratch_free(&sc);
+    return out_preview[0] != L'\0';
 }
 
 /* --- Viewport <-> PDF coordinate mapping & interaction --- */

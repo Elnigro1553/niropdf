@@ -324,3 +324,73 @@ void storage_save_notes(const wchar_t *file_path, const StudyNote *notes, int32_
     free_note_buckets(buckets, nb);
 }
 
+bool storage_export_notes_json_file(const wchar_t *out_path, const StudyNote *notes, int32_t count) {
+    if (!out_path || !*out_path || !notes || count <= 0) return false;
+    size_t cap = (size_t)count * 1024 + 64;
+    char *buf = (char *)malloc(cap);
+    if (!buf) return false;
+    size_t pos = 0;
+    pos += (size_t)snprintf(buf + pos, cap - pos, "[\r\n");
+    for (int32_t i = 0; i < count; i++) {
+        const StudyNote *sn = &notes[i];
+        char *tu8 = niro_wide_to_utf8(sn->text);
+        pos += (size_t)snprintf(buf + pos, cap - pos,
+            "  {\"page\":%d,\"x0\":%.2f,\"y0\":%.2f,\"x1\":%.2f,\"y1\":%.2f,\"color\":%u,\"text\":",
+            (int)sn->page_index, (double)sn->x0, (double)sn->y0, (double)sn->x1, (double)sn->y1, (unsigned)(sn->color_id & 3));
+        st_json_append_escaped(buf, cap, &pos, tu8 ? tu8 : "");
+        free(tu8);
+        pos += (size_t)snprintf(buf + pos, cap - pos, "}%s\r\n", (i + 1 < count) ? "," : "");
+    }
+    pos += (size_t)snprintf(buf + pos, cap - pos, "]\r\n");
+    bool ok = st_write_file_utf8(out_path, buf, pos);
+    free(buf);
+    return ok;
+}
+
+int32_t storage_import_notes_json_file(const wchar_t *in_path, StudyNote *out_notes, int32_t max_notes, int32_t page_count) {
+    if (!in_path || !*in_path || !out_notes || max_notes <= 0 || page_count <= 0) return 0;
+    size_t len = 0;
+    char *json = st_read_file_utf8(in_path, &len);
+    if (!json || len == 0 || len > (2u * 1024u * 1024u)) { free(json); return 0; }
+    const char *end = json + len;
+    const char *p = st_skip_ws(json);
+    if (*p != '[') { free(json); return 0; }
+    const char *arr_end = st_json_find_matching(p, end, '[', ']');
+    if (!arr_end) { free(json); return 0; }
+    int32_t got = 0;
+    const char *ap = p + 1;
+    while (ap < arr_end && got < max_notes) {
+        const char *os = st_json_find_char_outside_strings(ap, arr_end, '{');
+        if (!os || os >= arr_end) break;
+        const char *oe = st_json_find_matching(os, arr_end, '{', '}');
+        if (!oe || oe >= arr_end) break;
+        StudyNote sn; memset(&sn, 0, sizeof(sn));
+        const char *v = NULL;
+        if (st_json_find_key_in_object(os, oe, "page", &v) || st_json_find_key_in_object(os, oe, "PageIndex", &v))
+            sn.page_index = (int32_t)atoi(v);
+        if (st_json_find_key_in_object(os, oe, "x0", &v) || st_json_find_key_in_object(os, oe, "X0", &v))
+            sn.x0 = (float)atof(v);
+        if (st_json_find_key_in_object(os, oe, "y0", &v) || st_json_find_key_in_object(os, oe, "Y0", &v))
+            sn.y0 = (float)atof(v);
+        if (st_json_find_key_in_object(os, oe, "x1", &v) || st_json_find_key_in_object(os, oe, "X1", &v))
+            sn.x1 = (float)atof(v);
+        if (st_json_find_key_in_object(os, oe, "y1", &v) || st_json_find_key_in_object(os, oe, "Y1", &v))
+            sn.y1 = (float)atof(v);
+        if (st_json_find_key_in_object(os, oe, "color", &v) || st_json_find_key_in_object(os, oe, "ColorId", &v))
+            sn.color_id = (uint8_t)(atoi(v) & 3);
+        if (st_json_find_key_in_object(os, oe, "text", &v) || st_json_find_key_in_object(os, oe, "Text", &v)) {
+            char tu8[768] = {0};
+            if (st_json_parse_string(v, tu8, sizeof(tu8))) {
+                wchar_t *tw = niro_utf8_to_wide(tu8);
+                if (tw) { wcsncpy_s(sn.text, 256, tw, _TRUNCATE); free(tw); }
+            }
+        }
+        if (sn.page_index >= 0 && sn.page_index < page_count && sn.x1 > sn.x0 && sn.y1 > sn.y0) {
+            out_notes[got++] = sn;
+        }
+        ap = oe + 1;
+    }
+    free(json);
+    return got;
+}
+

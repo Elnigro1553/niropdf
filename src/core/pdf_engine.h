@@ -196,6 +196,8 @@ int32_t pdf_engine_find_page_by_label(PdfEngineState *eng, const wchar_t *label_
 bool pdf_engine_has_xfa(const PdfEngineState *eng);
 bool pdf_engine_has_sig(const PdfEngineState *eng);
 bool pdf_engine_verify_first_sig(const PdfEngineState *eng, int32_t *out_status, wchar_t *out_summary, size_t cap);
+bool pdf_engine_verify_all_sigs(const PdfEngineState *eng, int32_t *out_status, wchar_t *out_summary, size_t cap);
+bool pdf_engine_get_page_preview(PdfEngineState *eng, int32_t page_index, wchar_t *out_preview, size_t cap);
 
 /* Coordinate conversion helper (screen-relative viewport px -> PDF page coords) */
 bool pdf_engine_viewport_to_page_pt(

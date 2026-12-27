@@ -70,6 +70,8 @@ void storage_save_appendices(const wchar_t *file_path, const AppendixEntry *entr
 
 int32_t storage_load_notes(const wchar_t *file_path, StudyNote *out_notes, int32_t max_notes);
 void storage_save_notes(const wchar_t *file_path, const StudyNote *notes, int32_t count);
+bool storage_export_notes_json_file(const wchar_t *out_path, const StudyNote *notes, int32_t count);
+int32_t storage_import_notes_json_file(const wchar_t *in_path, StudyNote *out_notes, int32_t max_notes, int32_t page_count);
 
 int32_t storage_load_sessions(ReadingSessionPlan *out_entries, int32_t max_entries);
 void storage_save_sessions(const ReadingSessionPlan *entries, int32_t count);

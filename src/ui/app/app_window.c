@@ -483,9 +483,23 @@ static LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM l
                     PdfLinkTarget lnk;
                     if (pdf_engine_hit_test_link(app->engine, pidx, px, py, &lnk)) {
                         SetCursor(LoadCursorW(NULL, IDC_HAND));
-                        if (lnk.is_internal)
-                            swprintf(app->status_override, 256, i18n_tr(STR_STATUS_LINK_INT), lnk.target_page + 1);
-                        else {
+                        if (lnk.is_internal) {
+                            if (app->hover_link_page != lnk.target_page) {
+                                app->hover_link_page = lnk.target_page;
+                                pdf_engine_get_page_preview(app->engine, lnk.target_page, app->hover_link_preview, 64);
+                            }
+                            wchar_t plbl[32] = {0};
+                            if (pdf_engine_format_page_label(app->engine, lnk.target_page, plbl, 32)) {
+                                swprintf_s(app->status_override, 256, L"→ %s (p.%d)%s%s",
+                                           plbl, lnk.target_page + 1,
+                                           app->hover_link_preview[0] ? L" · " : L"", app->hover_link_preview);
+                            } else if (app->hover_link_preview[0]) {
+                                swprintf_s(app->status_override, 256, L"→ p.%d · %s",
+                                           lnk.target_page + 1, app->hover_link_preview);
+                            } else {
+                                swprintf(app->status_override, 256, i18n_tr(STR_STATUS_LINK_INT), lnk.target_page + 1);
+                            }
+                        } else {
                             wchar_t *uw = niro_utf8_to_wide(lnk.uri);
                             swprintf(app->status_override, 256, i18n_tr(STR_STATUS_LINK_EXT), uw ? uw : L"");
                             free(uw);
@@ -493,6 +507,7 @@ static LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM l
                         app_invalidate_statusbar(app);
                         return 0;
                     }
+                    app->hover_link_page = -1;
                     int32_t cidx = pdf_engine_hit_test_char(app->engine, pidx, px, py, 6.0f);
                     SetCursor(LoadCursorW(NULL, cidx >= 0 ? IDC_IBEAM : IDC_ARROW));
                     /* Hover tooltip over study highlights */
@@ -853,10 +868,13 @@ static LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM l
                 case IDM_NOTE_CLEAR_PAGE:app_clear_notes_on_current_page(app); break;
                 case IDM_REVEAL_FILE:    app_reveal_active_file_in_explorer(app); break;
                 case IDM_SNAPSHOT:       app_toggle_snapshot_mode(app); break;
+                case IDM_SEARCH_ALL_TABS:app_search_all_open_tabs(app); break;
+                case IDM_NOTES_EXP_JSON: app_export_notes_json(app); break;
+                case IDM_NOTES_IMP_JSON: app_import_notes_json(app); break;
                 case IDM_VERIFY_SIG: {
                     int32_t sst = -1;
-                    wchar_t sig_msg[320] = {0};
-                    pdf_engine_verify_first_sig(app->engine, &sst, sig_msg, 320);
+                    wchar_t sig_msg[1024] = {0};
+                    pdf_engine_verify_all_sigs(app->engine, &sst, sig_msg, 1024);
                     MessageBoxW(hwnd, sig_msg[0] ? sig_msg : L"No se pudo verificar la firma.", NIRO_APP_NAME,
                                 MB_OK | (sst == 0 ? MB_ICONINFORMATION : MB_ICONWARNING));
                     break;
@@ -1244,6 +1262,10 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPWSTR lpCmdLi
             }
             if (ctrl && shift && msg.wParam == 'S' && app_has_doc(&app)) {
                 app_toggle_snapshot_mode(&app);
+                continue;
+            }
+            if (ctrl && shift && msg.wParam == 'F' && app.tabs.count > 0) {
+                app_search_all_open_tabs(&app);
                 continue;
             }
             if (ctrl && shift && msg.wParam == 'L') {

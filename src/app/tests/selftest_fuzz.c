@@ -1,5 +1,6 @@
 #include "bench_internal.h"
 #include "niro_search.h"
+#include <wincrypt.h>
 
 static bool fuzz_write_file(const wchar_t *path_w, const void *data, size_t len) {
     HANDLE h = CreateFileW(path_w, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
@@ -200,6 +201,210 @@ int bt_run_fuzz_corpus(HANDLE h_out, const wchar_t *test_dir) {
         if (es) pdf_engine_destroy(es);
         if (sig_ok) bt_log(h_out, "[PASS] /Sig dynamic plugin (niro_sig.dll) loads on demand & rejects tampered CMS\n");
         else { bt_log(h_out, "[FAIL] /Sig dynamic plugin verification\n"); fails++; }
+    }
+
+    /* 5. REAL mathematically valid self-signed PKCS#7/CMS signature test via dynamic crypt32.dll (0 static imports!) */
+    {
+        HMODULE hc = LoadLibraryW(L"crypt32.dll");
+        if (hc) {
+            typedef PCCERT_CONTEXT(WINAPI *SelfSignFn)(HCRYPTPROV_OR_NCRYPT_KEY_HANDLE, PCERT_NAME_BLOB, DWORD, PCRYPT_KEY_PROV_INFO, PCRYPT_ALGORITHM_IDENTIFIER, PSYSTEMTIME, PSYSTEMTIME, PCERT_EXTENSIONS);
+            typedef BOOL(WINAPI *StrToNameFn)(DWORD, LPCWSTR, DWORD, void *, BYTE *, DWORD *, LPCWSTR *);
+            typedef BOOL(WINAPI *SignMsgFn)(PCRYPT_SIGN_MESSAGE_PARA, BOOL, DWORD, const BYTE **, DWORD *, BYTE *, DWORD *);
+            typedef BOOL(WINAPI *FreeCertFn)(PCCERT_CONTEXT);
+            SelfSignFn pSelf = (SelfSignFn)GetProcAddress(hc, "CertCreateSelfSignCertificate");
+            StrToNameFn pStrN = (StrToNameFn)GetProcAddress(hc, "CertStrToNameW");
+            SignMsgFn pSign = (SignMsgFn)GetProcAddress(hc, "CryptSignMessage");
+            FreeCertFn pFreeC = (FreeCertFn)GetProcAddress(hc, "CertFreeCertificateContext");
+            BYTE name_buf[256]; DWORD name_len = sizeof(name_buf);
+            if (!pSelf || !pStrN || !pSign || !pFreeC) {
+                bt_log(h_out, "  [DIAG realsig] missing crypt32 proc\n");
+            } else if (!pStrN(X509_ASN_ENCODING, L"CN=NiroPDF Test Signer", CERT_X500_NAME_STR, NULL, name_buf, &name_len, NULL)) {
+                bt_log(h_out, "  [DIAG realsig] CertStrToNameW failed err=%lu\n", (unsigned long)GetLastError());
+            } else {
+                wchar_t cont[96];
+                swprintf(cont, 96, L"NiroPdfTestSig_%lu_%lu", (unsigned long)GetCurrentProcessId(), (unsigned long)GetTickCount());
+                HCRYPTPROV hProv = 0; HCRYPTKEY hKey = 0;
+                BOOL prov_ok = CryptAcquireContextW(&hProv, cont, MS_ENH_RSA_AES_PROV_W, PROV_RSA_AES, CRYPT_NEWKEYSET);
+                if (!prov_ok && GetLastError() == (DWORD)NTE_EXISTS) {
+                    prov_ok = CryptAcquireContextW(&hProv, cont, MS_ENH_RSA_AES_PROV_W, PROV_RSA_AES, 0);
+                }
+                if (prov_ok) {
+                    if (!CryptGenKey(hProv, AT_SIGNATURE, (2048u << 16), &hKey)) {
+                        bt_log(h_out, "  [DIAG realsig] CryptGenKey failed err=%lu\n", (unsigned long)GetLastError());
+                        CryptReleaseContext(hProv, 0);
+                        hProv = 0;
+                    }
+                } else {
+                    bt_log(h_out, "  [DIAG realsig] CryptAcquireContextW failed err=%lu\n", (unsigned long)GetLastError());
+                }
+                CRYPT_KEY_PROV_INFO kpi; memset(&kpi, 0, sizeof(kpi));
+                kpi.pwszContainerName = cont;
+                kpi.pwszProvName = (LPWSTR)MS_ENH_RSA_AES_PROV_W;
+                kpi.dwProvType = PROV_RSA_AES;
+                kpi.dwKeySpec = AT_SIGNATURE;
+                CERT_NAME_BLOB nb = { name_len, name_buf };
+                PCCERT_CONTEXT pCert = hProv ? pSelf(hProv, &nb, 0, &kpi, NULL, NULL, NULL, NULL) : NULL;
+                if (!pCert) {
+                    bt_log(h_out, "  [DIAG realsig] CertCreateSelfSignCertificate failed hProv=%p err=%lu\n", (void *)hProv, (unsigned long)GetLastError());
+                } else {
+                    /* Build PDF with reserved fixed-width /ByteRange [0 0000 0000 0000] and 8192-byte hex slot */
+                    const size_t SLOT_HEX = 8192;
+                    size_t cap = SLOT_HEX + 4096;
+                    char *pdf = (char *)malloc(cap);
+                    if (pdf) {
+                        memset(pdf, '0', cap);
+                        size_t pos = 0, offs[5];
+                        pos += (size_t)snprintf(pdf + pos, cap - pos, "%%PDF-1.4\n");
+                        offs[0] = pos; pos += (size_t)snprintf(pdf + pos, cap - pos, "1 0 obj\n<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [ << /Kids [ 4 0 R ] >> ] >> >>\nendobj\n");
+                        offs[1] = pos; pos += (size_t)snprintf(pdf + pos, cap - pos, "2 0 obj\n<< /Type /Pages /Count 1 /Kids [ 3 0 R ] >>\nendobj\n");
+                        offs[2] = pos; pos += (size_t)snprintf(pdf + pos, cap - pos, "3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] >>\nendobj\n");
+                        offs[3] = pos; pos += (size_t)snprintf(pdf + pos, cap - pos, "4 0 obj\n<< /FT /Sig /V 5 0 R >>\nendobj\n");
+                        offs[4] = pos; pos += (size_t)snprintf(pdf + pos, cap - pos, "5 0 obj\n<< /Type /Sig /Reason (Test OK) /Location (Bogota) /M (D:20261227) /ByteRange [0 ");
+                        size_t br1_pos = pos; pos += (size_t)snprintf(pdf + pos, cap - pos, "00000 ");
+                        size_t br2_pos = pos; pos += (size_t)snprintf(pdf + pos, cap - pos, "00000 ");
+                        size_t br3_pos = pos; pos += (size_t)snprintf(pdf + pos, cap - pos, "00000] /Contents <");
+                        size_t hex_start = pos;
+                        memset(pdf + pos, '0', SLOT_HEX); pos += SLOT_HEX;
+                        size_t hex_end = pos; /* points right at '>' */
+                        pos += (size_t)snprintf(pdf + pos, cap - pos, "> >>\nendobj\n");
+                        size_t xp = pos;
+                        pos += (size_t)snprintf(pdf + pos, cap - pos, "xref\n0 6\n0000000000 65535 f \n");
+                        for (int i = 0; i < 5; i++) pos += (size_t)snprintf(pdf + pos, cap - pos, "%010zu 00000 n \n", offs[i]);
+                        pos += (size_t)snprintf(pdf + pos, cap - pos, "trailer\n<< /Size 6 /Root 1 0 R >>\nstartxref\n%zu\n%%%%EOF\n", xp);
+
+                        size_t r1 = hex_start - 1;          /* includes '<' excluded */
+                        size_t r2 = hex_end + 1;            /* starts right after '>' */
+                        size_t r3 = pos - r2;
+                        char tmp_num[16];
+                        snprintf(tmp_num, sizeof(tmp_num), "%05zu", r1); memcpy(pdf + br1_pos, tmp_num, 5);
+                        snprintf(tmp_num, sizeof(tmp_num), "%05zu", r2); memcpy(pdf + br2_pos, tmp_num, 5);
+                        snprintf(tmp_num, sizeof(tmp_num), "%05zu", r3); memcpy(pdf + br3_pos, tmp_num, 5);
+
+                        CRYPT_SIGN_MESSAGE_PARA sp; memset(&sp, 0, sizeof(sp));
+                        sp.cbSize = sizeof(sp);
+                        sp.dwMsgEncodingType = X509_ASN_ENCODING | PKCS_7_ASN_ENCODING;
+                        sp.pSigningCert = pCert;
+                        sp.HashAlgorithm.pszObjId = szOID_NIST_sha256;
+                        sp.cMsgCert = 1;
+                        sp.rgpMsgCert = &pCert;
+                        const BYTE *ptrs[2] = { (const BYTE *)pdf, (const BYTE *)(pdf + r2) };
+                        DWORD szs[2] = { (DWORD)r1, (DWORD)r3 };
+                        DWORD der_len = 0;
+                        bool real_ok = false;
+                        if (pSign(&sp, TRUE, 2, ptrs, szs, NULL, &der_len) && der_len > 16 && der_len * 2 <= SLOT_HEX) {
+                            BYTE *der = (BYTE *)malloc(der_len);
+                            if (der && pSign(&sp, TRUE, 2, ptrs, szs, der, &der_len)) {
+                                static const char hx[] = "0123456789ABCDEF";
+                                for (DWORD i = 0; i < der_len; i++) {
+                                    pdf[hex_start + i * 2]     = hx[(der[i] >> 4) & 0xF];
+                                    pdf[hex_start + i * 2 + 1] = hx[der[i] & 0xF];
+                                }
+                                wchar_t prs[MAX_PATH * 2]; swprintf(prs, MAX_PATH * 2, L"%s\\realsig.pdf", test_dir);
+                                if (fuzz_write_file(prs, pdf, pos)) {
+                                    bool enc2 = false;
+                                    int32_t scnt = 0;
+                                    NiroCoreDoc *cdoc = niro_core_open(prs, &enc2);
+                                    if (cdoc) { scnt = niro_core_count_sigs(cdoc); niro_core_close(cdoc); }
+                                    PdfEngineState *es = pdf_engine_create(NIRO_MUPDF_STORE_BYTES);
+                                    int32_t pc = 0; float pw = 0, ph = 0; bool npw = false; wchar_t err[128];
+                                    if (es && pdf_engine_open_ex(es, prs, NULL, &pc, &pw, &ph, &npw, err, 128)) {
+                                        int32_t st1 = -1; wchar_t msg1[512] = {0};
+                                        bool c1 = pdf_engine_verify_all_sigs(es, &st1, msg1, 512);
+                                        pdf_engine_close(es);
+                                        /* Expect NIRO_SIG_UNTRUSTED (1) with signer CN & Reason preserved! */
+                                        bool ok1 = (scnt == 1) && c1 && st1 == 1 && wcsstr(msg1, L"NiroPDF Test Signer") && wcsstr(msg1, L"Test OK");
+                                        int32_t st2 = -1; bool c2 = false;
+                                        /* Now flip 1 byte inside Page MediaBox (valid PDF, broken SHA-256 digest!) and confirm NIRO_SIG_INVALID (3) */
+                                        char *tamper = strstr(pdf + offs[2], "100 100");
+                                        if (tamper) tamper[2] = '1';
+                                        if (ok1 && tamper && fuzz_write_file(prs, pdf, pos) &&
+                                            pdf_engine_open_ex(es, prs, NULL, &pc, &pw, &ph, &npw, err, 128)) {
+                                            wchar_t msg2[256] = {0};
+                                            c2 = pdf_engine_verify_all_sigs(es, &st2, msg2, 256);
+                                            real_ok = c2 && st2 == 3;
+                                            pdf_engine_close(es);
+                                        }
+                                        if (!real_ok) {
+                                            char m1u[512] = {0};
+                                            WideCharToMultiByte(CP_UTF8, 0, msg1, -1, m1u, sizeof(m1u) - 1, NULL, NULL);
+                                            bt_log(h_out, "  [DIAG realsig] scnt=%d c1=%d st1=%d ok1=%d c2=%d st2=%d msg1=%s\n", scnt, (int)c1, st1, (int)ok1, (int)c2, st2, m1u);
+                                        }
+                                    } else {
+                                        bt_log(h_out, "  [DIAG realsig] open failed\n");
+                                    }
+                                    if (es) pdf_engine_destroy(es);
+                                }
+                            } else {
+                                bt_log(h_out, "  [DIAG realsig] pSign pass2 failed err=%lu\n", (unsigned long)GetLastError());
+                            }
+                            free(der);
+                        } else {
+                            bt_log(h_out, "  [DIAG realsig] pSign pass1 failed der_len=%lu err=%lu\n", (unsigned long)der_len, (unsigned long)GetLastError());
+                        }
+                        free(pdf);
+                        if (real_ok) bt_log(h_out, "[PASS] REAL self-signed PKCS#7/CMS PDF in nested /Kids verifies UNTRUSTED then INVALID when tampered\n");
+                        else { bt_log(h_out, "[FAIL] REAL self-signed PKCS#7/CMS PDF verification\n"); fails++; }
+                    }
+                    pFreeC(pCert);
+                }
+                if (hKey) CryptDestroyKey(hKey);
+                if (hProv) {
+                    CryptReleaseContext(hProv, 0);
+                    HCRYPTPROV hDel = 0;
+                    CryptAcquireContextW(&hDel, cont, MS_ENH_RSA_AES_PROV_W, PROV_RSA_AES, CRYPT_DELETEKEYSET);
+                }
+            }
+            FreeLibrary(hc);
+        } else {
+            bt_log(h_out, "  [DIAG realsig] LoadLibraryW(crypt32.dll) failed err=%lu\n", (unsigned long)GetLastError());
+        }
+    }
+
+    /* 6. Notes JSON export/import round-trip (braces, quotes, accents) + page preview */
+    {
+        wchar_t np[MAX_PATH * 2]; swprintf(np, MAX_PATH * 2, L"%s\\notes_rt.json", test_dir);
+        StudyNote src[2]; memset(src, 0, sizeof(src));
+        src[0] = (StudyNote){ 0, 10.0f, 20.0f, 80.0f, 36.0f, 2, L"Cita {clave} \"ó\" [ok]" };
+        src[1] = (StudyNote){ 2, 5.0f, 12.0f, 90.0f, 28.0f, 1, L"Página } fina" };
+        StudyNote dst[4]; memset(dst, 0, sizeof(dst));
+        bool exp_ok = storage_export_notes_json_file(np, src, 2);
+        int32_t imp_n = exp_ok ? storage_import_notes_json_file(np, dst, 4, 3) : 0;
+        bool rt_ok = (imp_n == 2) && dst[0].color_id == 2 && wcscmp(dst[0].text, src[0].text) == 0 &&
+                     dst[1].page_index == 2 && wcscmp(dst[1].text, src[1].text) == 0;
+        if (rt_ok) bt_log(h_out, "[PASS] notes JSON export/import round-trip handles {}, quotes & accents\n");
+        else { bt_log(h_out, "[FAIL] notes JSON export/import round-trip (imp=%d)\n", imp_n); fails++; }
+
+        wchar_t pp[MAX_PATH * 2]; swprintf(pp, MAX_PATH * 2, L"%s\\preview.pdf", test_dir);
+        const char *stxt = "BT /F1 12 Tf 10 50 Td (Hola preview) Tj ET";
+        char o4[128];
+        snprintf(o4, sizeof(o4), "<< /Length %zu >>\nstream\n%s\nendstream", strlen(stxt), stxt);
+        const char *po[4] = {
+            "<< /Type /Catalog /Pages 2 0 R >>",
+            "<< /Type /Pages /Count 1 /Kids [ 3 0 R ] >>",
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 100] /Resources << /Font << /F1 << /Type /Font /Subtype /Type1 /BaseFont /Helvetica >> >> >> /Contents 4 0 R >>",
+            o4
+        };
+        char pbuf[1024]; size_t ppos = 0, poffs[4];
+        ppos += (size_t)snprintf(pbuf + ppos, sizeof(pbuf) - ppos, "%%PDF-1.4\n");
+        for (int i = 0; i < 4; i++) {
+            poffs[i] = ppos;
+            ppos += (size_t)snprintf(pbuf + ppos, sizeof(pbuf) - ppos, "%d 0 obj\n%s\nendobj\n", i + 1, po[i]);
+        }
+        size_t pxp = ppos;
+        ppos += (size_t)snprintf(pbuf + ppos, sizeof(pbuf) - ppos, "xref\n0 5\n0000000000 65535 f \n");
+        for (int i = 0; i < 4; i++) ppos += (size_t)snprintf(pbuf + ppos, sizeof(pbuf) - ppos, "%010zu 00000 n \n", poffs[i]);
+        ppos += (size_t)snprintf(pbuf + ppos, sizeof(pbuf) - ppos, "trailer\n<< /Size 5 /Root 1 0 R >>\nstartxref\n%zu\n%%%%EOF\n", pxp);
+        bool pv_ok = false;
+        PdfEngineState *es = pdf_engine_create(NIRO_MUPDF_STORE_BYTES);
+        int32_t pc = 0; float pw = 0, ph = 0; bool npw = false; wchar_t err[128];
+        if (es && fuzz_write_pdf_raw(pp, pbuf, ppos) && pdf_engine_open_ex(es, pp, NULL, &pc, &pw, &ph, &npw, err, 128)) {
+            wchar_t pv[64] = {0};
+            pv_ok = pdf_engine_get_page_preview(es, 0, pv, 64) && wcsstr(pv, L"Hola") != NULL;
+            pdf_engine_close(es);
+        }
+        if (es) pdf_engine_destroy(es);
+        if (pv_ok) bt_log(h_out, "[PASS] internal link target page preview extracts text cleanly\n");
+        else { bt_log(h_out, "[FAIL] internal link target page preview\n"); fails++; }
     }
 
     free(bgra);

@@ -105,6 +105,8 @@ static void flatten_pages(
 
 /* --- Public lifecycle --- */
 
+static bool has_sig_field_recursive(const NiroCoreDoc *doc, NiroSpan arr, int depth);
+
 NiroCoreDoc *niro_core_open(const wchar_t *path_w, bool *out_encrypted) {
     if (out_encrypted) *out_encrypted = false;
     if (!path_w || !*path_w) return NULL;
@@ -184,24 +186,12 @@ NiroCoreDoc *niro_core_open(const wchar_t *path_w, bool *out_encrypted) {
             }
             if (!doc->has_sig) {
                 NiroSpan fldsv = {0}, fldsa = {0};
-                NiroBuf fb = {0}, eb = {0};
+                NiroBuf fb = {0};
                 if (niro_pdf_dict_get(afd, "Fields", &fldsv) && niro_core_resolve_val(doc, fldsv, &fb, &fldsa) &&
                     fldsa.len > 0 && fldsa.ptr[0] == '[') {
-                    NiroSpan ac = fldsa, el = {0};
-                    int guard = 0;
-                    while (guard++ < 64 && niro_pdf_array_next(&ac, &el)) {
-                        NiroSpan fd = {0}, ft = {0};
-                        char ftn[16] = {0};
-                        if (niro_core_resolve_val(doc, el, &eb, &fd) &&
-                            niro_pdf_dict_get(fd, "FT", &ft) &&
-                            niro_pdf_parse_name(ft, ftn, sizeof(ftn), NULL) &&
-                            strcmp(ftn, "Sig") == 0) {
-                            doc->has_sig = true;
-                            break;
-                        }
-                    }
+                    doc->has_sig = has_sig_field_recursive(doc, fldsa, 0);
                 }
-                niro_buf_free(&fb); niro_buf_free(&eb);
+                niro_buf_free(&fb);
             }
         }
     }
@@ -364,61 +354,171 @@ bool niro_core_is_encrypted(const NiroCoreDoc *doc) { return doc && doc->is_encr
 bool niro_core_has_xfa(const NiroCoreDoc *doc) { return doc && doc->has_xfa; }
 bool niro_core_has_sig(const NiroCoreDoc *doc) { return doc && doc->has_sig; }
 
-static bool extract_sig_dict(const NiroCoreDoc *doc, NiroSpan sig_dict, int64_t out_br[4], NiroBuf *out_der) {
+static size_t asn1_seq_total_len(const uint8_t *d, size_t max_len) {
+    if (!d || max_len < 4 || d[0] != 0x30) return 0;
+    if ((d[1] & 0x80) == 0) {
+        size_t total = 2 + (size_t)d[1];
+        return total <= max_len ? total : 0;
+    }
+    int nb = d[1] & 0x7F;
+    if (nb == 0 || nb > 4 || (size_t)(2 + nb) > max_len) return 0;
+    size_t body = 0;
+    for (int i = 0; i < nb; i++) body = (body << 8) | d[2 + i];
+    size_t total = (size_t)(2 + nb) + body;
+    return (total >= 16 && total <= max_len) ? total : 0;
+}
+
+static bool has_sig_field_recursive(const NiroCoreDoc *doc, NiroSpan arr, int depth) {
+    if (depth > 4 || arr.len == 0 || arr.ptr[0] != '[') return false;
+    NiroBuf eb = {0}, kb = {0};
+    NiroSpan ac = arr, el = {0};
+    int guard = 0;
+    bool found = false;
+    while (guard++ < 128 && niro_pdf_array_next(&ac, &el)) {
+        NiroSpan fd = {0}, ft = {0}, kids = {0}, karr = {0};
+        char ftn[16] = {0};
+        if (!niro_core_resolve_val(doc, el, &eb, &fd)) continue;
+        if (niro_pdf_dict_get(fd, "FT", &ft) &&
+            niro_pdf_parse_name(ft, ftn, sizeof(ftn), NULL) &&
+            strcmp(ftn, "Sig") == 0) {
+            found = true; break;
+        }
+        if (niro_pdf_dict_get(fd, "Kids", &kids) && niro_core_resolve_val(doc, kids, &kb, &karr)) {
+            if (has_sig_field_recursive(doc, karr, depth + 1)) { found = true; break; }
+        }
+    }
+    niro_buf_free(&eb); niro_buf_free(&kb);
+    return found;
+}
+
+static void extract_sig_text_field(const NiroCoreDoc *doc, NiroSpan dict, const char *key, wchar_t *out, size_t cap) {
+    if (!out || cap == 0) return;
+    out[0] = L'\0';
+    NiroSpan tv = {0}, rval = {0};
+    NiroBuf tb = {0}, sb = {0};
+    if (niro_pdf_dict_get(dict, key, &tv) && niro_core_resolve_val(doc, tv, &tb, &rval)) {
+        rval = niro_pdf_skip_ws(rval);
+        bool got = false;
+        if (rval.len > 0 && rval.ptr[0] == '(') got = niro_pdf_parse_string(rval, &sb, NULL);
+        else if (rval.len >= 2 && rval.ptr[0] == '<') got = niro_pdf_parse_hex_string(rval, &sb, NULL);
+        if (got && sb.len > 0) niro_pdf_decode_text_string((NiroSpan){ sb.data, sb.len }, out, cap);
+    }
+    niro_buf_free(&tb); niro_buf_free(&sb);
+}
+
+static bool extract_sig_dict_meta(const NiroCoreDoc *doc, NiroSpan sig_dict, NiroSigMeta *out_meta, NiroBuf *out_der) {
     NiroBuf tb = {0};
     NiroSpan brv = {0}, br = {0}, cv = {0}, cval = {0};
     bool ok = false;
+    if (out_meta) memset(out_meta, 0, sizeof(*out_meta));
+    int64_t br_local[4] = {0};
     if (!niro_pdf_dict_get(sig_dict, "ByteRange", &brv) || !niro_core_resolve_val(doc, brv, &tb, &br) ||
         br.len == 0 || br.ptr[0] != '[') goto done;
     NiroSpan ac = br, el = {0};
     int k = 0;
-    while (k < 4 && niro_pdf_array_next(&ac, &el) && niro_pdf_parse_int(el, &out_br[k], NULL)) k++;
+    while (k < 4 && niro_pdf_array_next(&ac, &el) && niro_pdf_parse_int(el, &br_local[k], NULL)) k++;
     if (k != 4) goto done;
-    if (out_br[0] < 0 || out_br[1] <= 0 || out_br[2] < 0 || out_br[3] <= 0 ||
-        (uint64_t)out_br[2] + (uint64_t)out_br[3] > (uint64_t)doc->file_size) goto done;
+    if (br_local[0] < 0 || br_local[1] <= 0 || br_local[2] < 0 || br_local[3] <= 0 ||
+        (uint64_t)br_local[2] + (uint64_t)br_local[3] > (uint64_t)doc->file_size) goto done;
     if (!niro_pdf_dict_get(sig_dict, "Contents", &cv) || !niro_core_resolve_val(doc, cv, &tb, &cval)) goto done;
     cval = niro_pdf_skip_ws(cval);
-    niro_buf_reset(out_der);
-    if (cval.len >= 2 && cval.ptr[0] == '<') ok = niro_pdf_parse_hex_string(cval, out_der, NULL);
-    else if (cval.len >= 2 && cval.ptr[0] == '(') ok = niro_pdf_parse_string(cval, out_der, NULL);
-    if (ok) {
-        /* Trim trailing 0x00 padding inside /Contents reserved slot if ASN.1 SEQUENCE length is smaller */
-        while (out_der->len > 4 && out_der->data[out_der->len - 1] == 0) out_der->len--;
-        if (out_der->len < 16) ok = false;
+    if (out_der) {
+        niro_buf_reset(out_der);
+        if (cval.len >= 2 && cval.ptr[0] == '<') ok = niro_pdf_parse_hex_string(cval, out_der, NULL);
+        else if (cval.len >= 2 && cval.ptr[0] == '(') ok = niro_pdf_parse_string(cval, out_der, NULL);
+        if (ok) {
+            size_t exact = asn1_seq_total_len(out_der->data, out_der->len);
+            if (exact >= 16) out_der->len = exact;
+            else while (out_der->len > 4 && out_der->data[out_der->len - 1] == 0) out_der->len--;
+            if (out_der->len < 16) ok = false;
+        }
+    } else {
+        ok = (cval.len >= 4);
+    }
+    if (ok && out_meta) {
+        memcpy(out_meta->br, br_local, sizeof(br_local));
+        extract_sig_text_field(doc, sig_dict, "Reason", out_meta->reason, 128);
+        extract_sig_text_field(doc, sig_dict, "Location", out_meta->location, 128);
+        extract_sig_text_field(doc, sig_dict, "M", out_meta->date, 48);
     }
 done:
     niro_buf_free(&tb);
     return ok;
 }
 
-bool niro_core_get_first_sig(const NiroCoreDoc *doc, int64_t out_br[4], NiroBuf *out_der) {
-    if (!doc || !out_br || !out_der || !doc->has_sig) return false;
-    NiroBuf rb = {0}, ab = {0}, fb = {0}, eb = {0}, vb = {0};
-    NiroSpan root = {0}, afv = {0}, afd = {0}, fldsv = {0}, fldsa = {0};
-    bool ok = false;
-    if (!niro_core_get_obj(doc, doc->root_obj, &rb, &root) ||
-        !niro_pdf_dict_get(root, "AcroForm", &afv) ||
-        !niro_core_resolve_val(doc, afv, &ab, &afd) ||
-        !niro_pdf_dict_get(afd, "Fields", &fldsv) ||
-        !niro_core_resolve_val(doc, fldsv, &fb, &fldsa) ||
-        fldsa.len == 0 || fldsa.ptr[0] != '[') goto done;
-    NiroSpan ac = fldsa, el = {0};
+static bool walk_sig_fields(const NiroCoreDoc *doc, NiroSpan arr, int depth, int32_t target_idx,
+                            int32_t *io_count, NiroSigMeta *out_meta, NiroBuf *out_der) {
+    if (depth > 4 || arr.len == 0 || arr.ptr[0] != '[') return false;
+    NiroBuf eb = {0}, vb = {0}, kb = {0};
+    NiroSpan ac = arr, el = {0};
     int guard = 0;
-    while (guard++ < 64 && niro_pdf_array_next(&ac, &el)) {
-        NiroSpan fd = {0}, ft = {0}, vv = {0}, vd = {0};
+    bool found = false;
+    while (guard++ < 128 && *io_count < 16 && niro_pdf_array_next(&ac, &el)) {
+        NiroSpan fd = {0}, ft = {0}, vv = {0}, vd = {0}, kids = {0}, karr = {0};
         char ftn[16] = {0};
-        if (niro_core_resolve_val(doc, el, &eb, &fd) &&
-            niro_pdf_dict_get(fd, "FT", &ft) &&
-            niro_pdf_parse_name(ft, ftn, sizeof(ftn), NULL) &&
-            strcmp(ftn, "Sig") == 0 &&
-            niro_pdf_dict_get(fd, "V", &vv) &&
+        if (!niro_core_resolve_val(doc, el, &eb, &fd)) continue;
+        if (niro_pdf_dict_get(fd, "FT", &ft) && niro_pdf_parse_name(ft, ftn, sizeof(ftn), NULL) &&
+            strcmp(ftn, "Sig") == 0 && niro_pdf_dict_get(fd, "V", &vv) &&
             niro_core_resolve_val(doc, vv, &vb, &vd)) {
-            if (extract_sig_dict(doc, vd, out_br, out_der)) { ok = true; break; }
+            if (target_idx < 0) {
+                NiroSigMeta dummy;
+                if (extract_sig_dict_meta(doc, vd, &dummy, NULL)) (*io_count)++;
+            } else if (*io_count == target_idx) {
+                found = extract_sig_dict_meta(doc, vd, out_meta, out_der);
+                (*io_count)++;
+                break;
+            } else {
+                (*io_count)++;
+            }
+        }
+        if (niro_pdf_dict_get(fd, "Kids", &kids) && niro_core_resolve_val(doc, kids, &kb, &karr)) {
+            if (walk_sig_fields(doc, karr, depth + 1, target_idx, io_count, out_meta, out_der)) {
+                found = true; break;
+            }
         }
     }
-done:
-    niro_buf_free(&rb); niro_buf_free(&ab); niro_buf_free(&fb); niro_buf_free(&eb); niro_buf_free(&vb);
+    niro_buf_free(&eb); niro_buf_free(&vb); niro_buf_free(&kb);
+    return found;
+}
+
+int32_t niro_core_count_sigs(const NiroCoreDoc *doc) {
+    if (!doc || !doc->has_sig) return 0;
+    NiroBuf rb = {0}, ab = {0}, fb = {0};
+    NiroSpan root = {0}, afv = {0}, afd = {0}, fldsv = {0}, fldsa = {0};
+    int32_t cnt = 0;
+    if (niro_core_get_obj(doc, doc->root_obj, &rb, &root) &&
+        niro_pdf_dict_get(root, "AcroForm", &afv) &&
+        niro_core_resolve_val(doc, afv, &ab, &afd) &&
+        niro_pdf_dict_get(afd, "Fields", &fldsv) &&
+        niro_core_resolve_val(doc, fldsv, &fb, &fldsa)) {
+        walk_sig_fields(doc, fldsa, 0, -1, &cnt, NULL, NULL);
+    }
+    niro_buf_free(&rb); niro_buf_free(&ab); niro_buf_free(&fb);
+    return cnt;
+}
+
+bool niro_core_get_sig_at(const NiroCoreDoc *doc, int32_t idx, NiroSigMeta *out_meta, NiroBuf *out_der) {
+    if (!doc || idx < 0 || !doc->has_sig) return false;
+    NiroBuf rb = {0}, ab = {0}, fb = {0};
+    NiroSpan root = {0}, afv = {0}, afd = {0}, fldsv = {0}, fldsa = {0};
+    int32_t cnt = 0;
+    bool ok = false;
+    if (niro_core_get_obj(doc, doc->root_obj, &rb, &root) &&
+        niro_pdf_dict_get(root, "AcroForm", &afv) &&
+        niro_core_resolve_val(doc, afv, &ab, &afd) &&
+        niro_pdf_dict_get(afd, "Fields", &fldsv) &&
+        niro_core_resolve_val(doc, fldsv, &fb, &fldsa)) {
+        ok = walk_sig_fields(doc, fldsa, 0, idx, &cnt, out_meta, out_der);
+    }
+    niro_buf_free(&rb); niro_buf_free(&ab); niro_buf_free(&fb);
     return ok;
+}
+
+bool niro_core_get_first_sig(const NiroCoreDoc *doc, int64_t out_br[4], NiroBuf *out_der) {
+    NiroSigMeta m;
+    if (!niro_core_get_sig_at(doc, 0, &m, out_der)) return false;
+    if (out_br) memcpy(out_br, m.br, sizeof(m.br));
+    return true;
 }
 const wchar_t *niro_core_path(const NiroCoreDoc *doc) { return doc ? doc->path_w : L""; }
 uint64_t niro_core_file_size(const NiroCoreDoc *doc) { return doc ? (uint64_t)doc->file_size : 0; }

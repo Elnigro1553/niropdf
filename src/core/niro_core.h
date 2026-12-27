@@ -71,9 +71,18 @@ NiroCoreDoc *niro_core_open(const wchar_t *path_w, bool *out_encrypted);
 void niro_core_close(NiroCoreDoc *doc);
 void niro_core_trim_caches(NiroCoreDoc *doc);
 
+typedef struct NiroSigMeta {
+    int64_t br[4];
+    wchar_t reason[128];
+    wchar_t location[128];
+    wchar_t date[48];
+} NiroSigMeta;
+
 bool niro_core_is_encrypted(const NiroCoreDoc *doc);
 bool niro_core_has_xfa(const NiroCoreDoc *doc);
 bool niro_core_has_sig(const NiroCoreDoc *doc);
+int32_t niro_core_count_sigs(const NiroCoreDoc *doc);
+bool niro_core_get_sig_at(const NiroCoreDoc *doc, int32_t idx, NiroSigMeta *out_meta, NiroBuf *out_der);
 bool niro_core_get_first_sig(const NiroCoreDoc *doc, int64_t out_br[4], NiroBuf *out_der);
 const wchar_t *niro_core_path(const NiroCoreDoc *doc);
 uint64_t niro_core_file_size(const NiroCoreDoc *doc);
