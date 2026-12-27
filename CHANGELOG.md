@@ -2,6 +2,19 @@
 
 Todos los cambios relevantes de **NiroPDF Native C** (basado en la referencia de diseño de `Elnigro1553/niropdf`).
 
+## [4.1.0] — 2026-12-27 (`main` y `exp/v4` en `nonnezzz/niropdf`)
+
+### Añadido
+- **Ventana centralizada de Configuración (`Ctrl+,`, botón `Configuración` en Inicio y menú contextual):** `src/ui/settings_ui.h` / `src/ui/settings_ui.c` adaptable a los 3 temas (Claro / Sepia / Oscuro). Reúne **Tema**, **Vista predeterminada**, **Idioma** (`Automático` / `Español` / `English`), **Recorte automático**, **Modo Oscuro inteligente**, **Comprobar actualizaciones al iniciar**, estado de versión actual y botón **Buscar actualizaciones**.
+- **Chequeo automático silencioso de actualizaciones al iniciar:** campo `AutoCheckUpdates` (activado por defecto) en `settings.json` (`storage_core.c`) + helper unificado `app_save_settings` en `app_commands.c`. No muestra popups si estás al día o sin conexión; si hay versión nueva, la refleja al lado de la versión en Inicio.
+- **Pantalla de Inicio simplificada (`home_ui.c` / `i18n.c`):** título limpio **`Niro`** y subtítulo con la versión pura (**`v4.1.0`** o **`v4.1.0 (vX.Y.Z disponible)`** tras chequeo automático), eliminando textos técnicos y `"Native C"` de los avisos de actualización.
+- **Pruebas de regresión de Modo Oscuro inteligente (`selftest_fuzz.c`):** valida que las portadas oscuras se mantengan oscuras y que fotos de `64×64` dentro de páginas *fallback* con `/BM /Multiply` conserven su color original (**78/78 `[PASS]`** en ASAN y Release).
+
+### Corregido
+- **Modo Oscuro inteligente en portadas oscuras (`engine_cache.c` / `engine_paint.c` / `fallback_worker.c`):** `eng_is_dark_page_slice` / `is_dark_page_bgra` muestrean una cuadrícula `16×16` (0 bytes extra de RAM); si ≥ 75% de la página ya es oscura y ≤ 10% es blanca, se evita invertirla a blanco (corrige la portada p.1 de `83800_spa_merged.pdf`).
+- **Modo Oscuro inteligente en `niro_fallback.exe` (`SmartDarkDev`, `fallback_worker.c` / `fallback_client.c`):** transmite `smart_dark` por el bit 17 de `req.b` (sin alterar el tamaño del protocolo IPC) y envuelve `fz_draw_device` con `fz_new_derived_passthrough_device` para registrar rectángulos de imágenes `>= 64×64` (`n >= 3`) — incluidas las 102 imágenes **`JPXDecode` (`ftypjp2`) / `DeviceCMYK`** de `83800_spa_merged.pdf` — y marcarlas `alpha = 254` **de forma diferida tras `fz_close_device`** (evitando que grupos `/BM /Multiply` borren el marcador), respetando además máscaras `SMask`.
+- Versionado unificado **`4.1.0` / `4.1.0.0`** en `src/version.h`, `src/app.manifest`, `installer/NiroPdfNative.iss`, `app.rc`, `fallback.rc`, `niro_sig.rc`, `README.md` y `CHANGELOG.md`.
+
 ## [4.0.0] — 2026-12-27 (`main` y `exp/v4` en `nonnezzz/niropdf`)
 
 ### Hito 1 — Versionado `4.0.0`, auto-updater SHA-256 y correcciones
