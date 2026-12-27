@@ -117,7 +117,7 @@ static void clear_thumb_cache(SidebarState *sb) {
 
 static ThumbCacheEntry *find_thumb(SidebarState *sb, int32_t page_index) {
     for (int i = 0; i < MAX_THUMB_CACHE; i++) {
-        if (sb->cache[i].hbmp && sb->cache[i].page_index == page_index) {
+        if (sb->cache[i].page_index == page_index) {
             sb->cache[i].last_use = ++sb->tick;
             return &sb->cache[i];
         }
@@ -129,7 +129,7 @@ static void store_thumb(SidebarState *sb, int32_t page_index, HBITMAP hbmp, int 
     int victim = 0;
     uint32_t oldest = UINT32_MAX;
     for (int i = 0; i < MAX_THUMB_CACHE; i++) {
-        if (!sb->cache[i].hbmp) { victim = i; break; }
+        if (sb->cache[i].page_index < 0) { victim = i; break; }
         if (sb->cache[i].last_use < oldest) { oldest = sb->cache[i].last_use; victim = i; }
     }
     if (sb->cache[victim].hbmp) DeleteObject(sb->cache[victim].hbmp);
@@ -1005,6 +1005,7 @@ void sidebar_on_thumb_timer(SidebarState *sb, PdfEngineState *eng, ReadingTheme 
             int tw = 0, th = 0;
             HBITMAP bmp = pdf_engine_render_thumbnail(eng, i, max_w, max_h, theme, &tw, &th);
             if (bmp) { store_thumb(sb, i, bmp, tw, th); InvalidateRect(sb->thumbs, NULL, FALSE); }
+            else { store_thumb(sb, i, NULL, 0, 0); } /* avoid infinite retry loop on failed page */
             break;
         }
     }

@@ -25,9 +25,10 @@ struct PdfEngineState {
     NiroRenderState *renderer;
     NiroSearchScratch search_scratch;
 
-    /* Sandboxed out-of-process MuPDF fallback (lazy, killed on close!) */
+    /* Sandboxed out-of-process MuPDF fallback (lazy, killed on close or idle!) */
     FallbackClient *fallback;
     bool fallback_doc_open;
+    ULONGLONG fallback_last_use_tick;
 
     /* Telemetry counters */
     int32_t nirocore_pages_rendered;
@@ -240,15 +241,20 @@ static void clear_interaction_cache_unlocked(PdfEngineState *eng) {
 }
 
 static bool ensure_fallback_open_unlocked(PdfEngineState *eng) {
-    if (eng->fallback_doc_open && fallback_client_is_running(eng->fallback)) return true;
+    if (eng->fallback_doc_open && fallback_client_is_running(eng->fallback)) {
+        eng->fallback_last_use_tick = GetTickCount64();
+        return true;
+    }
     if (!eng->path_w[0]) return false;
     if (!eng->fallback) eng->fallback = fallback_client_create();
     if (!eng->fallback) return false;
     int32_t pc = 0; float w = 0, h = 0; bool npw = false;
     if (fallback_client_open(eng->fallback, eng->path_w, NULL, &pc, &w, &h, &npw)) {
         eng->fallback_doc_open = true;
+        eng->fallback_last_use_tick = GetTickCount64();
         return true;
     }
+    eng->fallback_doc_open = false;
     return false;
 }
 
@@ -529,6 +535,19 @@ void pdf_engine_trim_memory(PdfEngineState *eng) {
     UI_UNLOCK(eng);
 }
 
+void pdf_engine_check_fallback_idle(PdfEngineState *eng, uint32_t idle_ms) {
+    if (!eng) return;
+    UI_LOCK(eng);
+    if (eng->core && eng->fallback && fallback_client_is_running(eng->fallback)) {
+        ULONGLONG now = GetTickCount64();
+        if (now >= eng->fallback_last_use_tick && (now - eng->fallback_last_use_tick) >= (ULONGLONG)idle_ms) {
+            fallback_client_shutdown(eng->fallback);
+            eng->fallback_doc_open = false;
+        }
+    }
+    UI_UNLOCK(eng);
+}
+
 void pdf_engine_get_mupdf_mem(const PdfEngineState *eng, size_t *live_kb, size_t *peak_kb) {
     if (!eng || !eng->fallback || !fallback_client_is_running(eng->fallback)) {
         if (live_kb) *live_kb = 0;
@@ -706,6 +725,7 @@ static void paint_page_slice(
             rot_steps, (int)theme, eng->auto_crop, px_per_pt, (float)px0,
             &bx0, &by0, &bx1, &by1);
         if (shm) {
+            eng->fallback_last_use_tick = GetTickCount64();
             int sw = cx1 - cx0;
             for (int y = cy0; y < cy1; y++) {
                 memcpy(eng->band_bits + ((size_t)y * (size_t)eng->band_w + (size_t)cx0) * 4,
@@ -714,6 +734,8 @@ static void paint_page_slice(
             }
             rendered = true;
             eng->fallback_pages_rendered++;
+        } else if (!fallback_client_is_running(eng->fallback)) {
+            eng->fallback_doc_open = false;
         }
     }
 
@@ -1173,6 +1195,7 @@ HBITMAP pdf_engine_render_thumbnail(
         int tw = 0, th = 0;
         const uint8_t *shm = fallback_client_render_thumb(eng->fallback, page_index, max_w, max_h, (int)theme, &tw, &th);
         if (shm && tw > 0 && th > 0) {
+            eng->fallback_last_use_tick = GetTickCount64();
             BITMAPINFO bmi; memset(&bmi, 0, sizeof(bmi));
             bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
             bmi.bmiHeader.biWidth = tw; bmi.bmiHeader.biHeight = -th;
@@ -1187,6 +1210,8 @@ HBITMAP pdf_engine_render_thumbnail(
                 if (out_w) *out_w = tw;
                 if (out_h) *out_h = th;
             }
+        } else if (!fallback_client_is_running(eng->fallback)) {
+            eng->fallback_doc_open = false;
         }
     }
     UI_UNLOCK(eng);

@@ -46,6 +46,7 @@ const wchar_t *pdf_engine_path(const PdfEngineState *eng);
 bool pdf_engine_get_page_size(PdfEngineState *eng, int32_t page_index, float *out_w, float *out_h);
 void pdf_engine_empty_store(PdfEngineState *eng);
 void pdf_engine_trim_memory(PdfEngineState *eng);
+void pdf_engine_check_fallback_idle(PdfEngineState *eng, uint32_t idle_ms);
 void pdf_engine_get_mupdf_mem(const PdfEngineState *eng, size_t *live_kb, size_t *peak_kb);
 void pdf_engine_clear_interaction_cache(PdfEngineState *eng);
 void pdf_engine_set_auto_crop(PdfEngineState *eng, bool enabled);

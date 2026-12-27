@@ -20,7 +20,7 @@ Lector de PDF nativo en **C puro (C17)** + **Win32 GDI** con motor híbrido zero
   - **Índice:** caja de filtro en vivo tolerante a tildes (respetando `ñ`), conservación de ancestros y auto-expansión (hasta 250 nodos).
   - **Miniaturas:** vista virtualizada con caché LRU de 16 entradas bajo demanda.
   - **Resultados:** lista virtualizada con número de página y fragmento de contexto real con la coincidencia resaltada (accesible desde el botón **`≡`** de la búsqueda flotante).
-- **Búsqueda flotante multi-hilo (`Ctrl+F`, `F3`/`Shift+F3`, `Aa`):** hasta 2 hilos en un heap privado destruible (`HeapCreate`/`HeapDestroy`) sin bloqueos sobre el PDF mapeado en `NiroCore` (`mmap`), `inflateReset` reutilizable, tolerante a tildes, con índice de trigramas en disco (`%LocalAppData%\LectorPdf\idx\<fnv64>.nidx`, 32 B/página, 0 KB en reposo) y debounce de 260 ms. Los resultados se almacenan con `SearchMatch` de **20 bytes** y un arreglo paralelo de fragmentos que se libera al cerrar la búsqueda.
+- **Búsqueda flotante multi-hilo (`Ctrl+F`, `F3`/`Shift+F3`, `Aa`):** hasta 2 hilos en un heap privado destruible (`HeapCreate`/`HeapDestroy`) sin bloqueos sobre el PDF mapeado en `NiroCore` (`mmap`), `inflateReset` reutilizable, tolerante a tildes, con índice de trigramas en disco (`%LocalAppData%\LectorPdf\idx\<fnv64>.nidx`, 256 B/página, 0 KB en reposo) y debounce de 260 ms. Los resultados se almacenan con `SearchMatch` de **20 bytes**, se resaltan en **amarillo** (activo `#FFD800` con borde ámbar `#D97700`, resto `#FFF033`) en cualquier orden circular y se liberan al cerrar la búsqueda.
 - **Apéndices en ventana flotante (`Ctrl+Shift+A`):** marca páginas clave y consúltalas en paralelo con opción de **`Fijar`** siempre encima.
 - **Sesiones de lectura y progreso:** pantalla de Inicio con documentos recientes (`history.json`, barra de progreso, fecha relativa y limpieza individual o total) y planes diarios con cronómetro en la barra inferior (`sessions.json`).
 
@@ -86,14 +86,14 @@ Lector de PDF nativo en **C puro (C17)** + **Win32 GDI** con motor híbrido zero
 | **Render p.2501 (Claro / Sepia / Oscuro)** | — | 13.57 / 12.33 / 12.38 ms | **12.17 / 10.28 / 8.78 ms** |
 | **Continuo p.2501 (Claro)** | — | 12.43 ms | **12.53 ms** |
 | **Heap MuPDF en `niropdf.exe`** | — | 1.48 MB Live / 8.56 MB Peak | **0.00 MB / 0.00 MB** (`fb_pages=0`) |
-| **RAM tras abrir + índice** | — | 8.98 MB Priv | **2.48 MB Priv** (**-72.4%**) |
-| **RAM reposo (recortada, post-render)** | ~150 MB | 0.08 MB WS\* / 8.73 MB Priv | **0.08 MB WS\* / 2.70 MB Priv** (**-69.1%**) |
-| **Búsqueda `"jesus"` 1.er resultado** | — | 2,095 ms | **154.99 ms frío / 150.33 ms tibio** (**13.9x**) |
-| **Búsqueda `"jesus"` total** | — | 8,410 ms | **703.79 ms frío / 608.64 ms tibio** (**13.8x**) |
+| **RAM tras abrir + índice** | — | 8.98 MB Priv | **2.52 MB Priv** (**-71.9%**) |
+| **RAM reposo (recortada, post-render)** | ~150 MB | 0.08 MB WS\* / 8.73 MB Priv | **0.09 MB WS\* / 2.87 MB Priv** (**-67.1%**) |
+| **Búsqueda `"jesus"` 1.er resultado** | — | 2,095 ms | **180.46 ms frío / 24.31 ms tibio** (**86x**) |
+| **Búsqueda `"jesus"` total** | — | 8,410 ms | **719.65 ms frío / 291.11 ms tibio** (**28.9x**) |
 | **Coincidencias `"jesus"`** | — | 2,360 | **2,352** |
-| **Búsqueda rara `"melquisedec"` (84 hits)** | — | — | **574.66 ms** |
-| **PICO TOTAL buscando `"jesus"` (2 hilos)** | **~260 MB** | 8.25 MB WS\* / 14.16 MB Priv | **7.24 MB WS\* / 9.23 MB Priv** (**-34.8% Priv**) |
-| **RAM TOTAL tras finalizar búsqueda** | **~260 MB (no baja)** | 0.08 MB WS\* / 11.49 MB Priv | **0.08 MB WS\* / 2.91 MB Priv** (**-74.7%**) |
+| **Búsqueda rara `"melquisedec"` (84 hits)** | — | — | **20.27 ms** (Bloom v2, 256 B/pág.) |
+| **PICO TOTAL buscando `"jesus"` (2 hilos)** | **~260 MB** | 8.25 MB WS\* / 14.16 MB Priv | **6.91 MB WS\* / 9.78 MB Priv** (**-30.9% Priv**) |
+| **RAM TOTAL tras finalizar búsqueda** | **~260 MB (no baja)** | 0.08 MB WS\* / 11.49 MB Priv | **0.09 MB WS\* / 2.90 MB Priv** (**-74.8%**) |
 
 *\*`EmptyWorkingSet` solicita a Windows liberar las páginas frías del Working Set; los **Private Bytes** reflejan la memoria realmente comprometida por el proceso.*
 

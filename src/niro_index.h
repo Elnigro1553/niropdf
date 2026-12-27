@@ -3,10 +3,10 @@
 
 #include "common.h"
 
-/* On-disk 32-byte/page (256-bit) trigram bloom filter index.
+/* On-disk 256-byte/page (2048-bit) trigram bloom filter index.
  * Stored under %LocalAppData%\LectorPdf\idx\<fnv64>.nidx.
  * 0 KB idle RAM: only mapped while running a search with normalized query len >= 3. */
-#define NIRO_BLOOM_BYTES 32
+#define NIRO_BLOOM_BYTES 256
 
 typedef struct NiroTrigramIndex {
     int32_t page_count;

@@ -12,6 +12,7 @@ struct FallbackClient {
     HANDLE h_shm;
     uint8_t *shm_ptr;
     size_t shm_size;
+    uint64_t remote_shm;
 };
 
 static bool fb_read_all(HANDLE h, void *buf, size_t len) {
@@ -118,13 +119,16 @@ static bool ensure_worker_started(FallbackClient *fc) {
         SetInformationJobObject(h_job, JobObjectBasicUIRestrictions, &uir, sizeof(uir));
     }
 
+    HANDLE h_nul = CreateFileW(L"NUL", GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE,
+                               &sa, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+
     STARTUPINFOW si;
     memset(&si, 0, sizeof(si));
     si.cb = sizeof(si);
     si.dwFlags = STARTF_USESTDHANDLES;
     si.hStdInput = in_rd;
     si.hStdOutput = out_wr;
-    si.hStdError = out_wr;
+    si.hStdError = (h_nul != INVALID_HANDLE_VALUE) ? h_nul : NULL;
 
     PROCESS_INFORMATION pi;
     memset(&pi, 0, sizeof(pi));
@@ -147,6 +151,7 @@ static bool ensure_worker_started(FallbackClient *fc) {
             CREATE_NO_WINDOW | CREATE_SUSPENDED, NULL, NULL, &si, &pi);
     }
 
+    if (h_nul != INVALID_HANDLE_VALUE) CloseHandle(h_nul);
     CloseHandle(in_rd);
     CloseHandle(out_wr);
 
@@ -169,6 +174,7 @@ static bool ensure_worker_started(FallbackClient *fc) {
     fc->h_in_wr = in_wr;
     fc->h_out_rd = out_rd;
     fc->low_integrity = low_il;
+    fc->remote_shm = 0;
     return true;
 }
 
@@ -177,6 +183,7 @@ static bool ensure_shm(FallbackClient *fc, size_t need_bytes) {
     if (fc->shm_ptr) { UnmapViewOfFile(fc->shm_ptr); fc->shm_ptr = NULL; }
     if (fc->h_shm) { CloseHandle(fc->h_shm); fc->h_shm = NULL; }
     fc->shm_size = 0;
+    fc->remote_shm = 0;
 
     size_t alloc = need_bytes < (512u * 1024u) ? (512u * 1024u) : ((need_bytes + 65535u) & ~65535u);
     SECURITY_ATTRIBUTES sa = { sizeof(sa), NULL, TRUE };
@@ -201,21 +208,38 @@ static bool dup_handle_for_worker(FallbackClient *fc, HANDLE local_h, DWORD acce
     return true;
 }
 
+static bool ensure_remote_shm(FallbackClient *fc) {
+    if (!fc || !fc->h_shm || !fc->h_proc) return false;
+    if (fc->remote_shm != 0) return true;
+    return dup_handle_for_worker(fc, fc->h_shm, FILE_MAP_WRITE, &fc->remote_shm);
+}
+
 static bool rpc(FallbackClient *fc, const FbReqHdr *req, const void *payload, FbRespHdr *out_resp, uint8_t **out_pay) {
     if (out_pay) *out_pay = NULL;
     if (!fc || !fc->h_in_wr || !fc->h_out_rd) return false;
-    if (!fb_write_all(fc->h_in_wr, req, sizeof(*req))) return false;
+    if (!fb_write_all(fc->h_in_wr, req, sizeof(*req))) {
+        fallback_client_shutdown(fc);
+        return false;
+    }
     if (req->payload_len > 0 && payload) {
-        if (!fb_write_all(fc->h_in_wr, payload, req->payload_len)) return false;
+        if (!fb_write_all(fc->h_in_wr, payload, req->payload_len)) {
+            fallback_client_shutdown(fc);
+            return false;
+        }
     }
     if (!fb_read_all(fc->h_out_rd, out_resp, sizeof(*out_resp)) || out_resp->magic != FB_PROTO_MAGIC) {
+        fallback_client_shutdown(fc);
         return false;
     }
     if (out_resp->payload_len > 0) {
-        if (out_resp->payload_len > 64u * 1024u * 1024u) return false;
+        if (out_resp->payload_len > 64u * 1024u * 1024u) {
+            fallback_client_shutdown(fc);
+            return false;
+        }
         uint8_t *buf = (uint8_t *)malloc(out_resp->payload_len);
         if (!buf || !fb_read_all(fc->h_out_rd, buf, out_resp->payload_len)) {
             free(buf);
+            fallback_client_shutdown(fc);
             return false;
         }
         if (out_pay) *out_pay = buf;
@@ -247,6 +271,7 @@ void fallback_client_shutdown(FallbackClient *fc) {
     if (fc->shm_ptr) { UnmapViewOfFile(fc->shm_ptr); fc->shm_ptr = NULL; }
     if (fc->h_shm) { CloseHandle(fc->h_shm); fc->h_shm = NULL; }
     fc->shm_size = 0;
+    fc->remote_shm = 0;
     fc->low_integrity = false;
     fc->has_job = false;
 }
@@ -366,9 +391,7 @@ const uint8_t *fallback_client_render_band(
     if (!fc || !fc->h_proc || view_w <= 0 || band_h <= 0) return NULL;
     size_t need = (size_t)view_w * (size_t)band_h * 4;
     if (!ensure_shm(fc, need)) return NULL;
-
-    uint64_t remote_shm = 0;
-    if (!dup_handle_for_worker(fc, fc->h_shm, FILE_MAP_WRITE, &remote_shm)) return NULL;
+    if (!ensure_remote_shm(fc)) return NULL;
 
     FbReqHdr req; memset(&req, 0, sizeof(req));
     req.magic = FB_PROTO_MAGIC; req.cmd = FB_CMD_RENDER_BAND;
@@ -379,7 +402,7 @@ const uint8_t *fallback_client_render_band(
     req.d = band_h;
     req.f0 = (float)px_per_pt;
     req.f1 = origin_x;
-    req.handle_val = remote_shm;
+    req.handle_val = fc->remote_shm;
 
     FbRespHdr resp;
     if (!rpc(fc, &req, NULL, &resp, NULL) || resp.status != 0) return NULL;
@@ -400,15 +423,13 @@ const uint8_t *fallback_client_render_thumb(
     if (!fc || !fc->h_proc || max_w <= 0 || max_h <= 0) return NULL;
     size_t need = (size_t)max_w * (size_t)max_h * 4;
     if (!ensure_shm(fc, need)) return NULL;
-
-    uint64_t remote_shm = 0;
-    if (!dup_handle_for_worker(fc, fc->h_shm, FILE_MAP_WRITE, &remote_shm)) return NULL;
+    if (!ensure_remote_shm(fc)) return NULL;
 
     FbReqHdr req; memset(&req, 0, sizeof(req));
     req.magic = FB_PROTO_MAGIC; req.cmd = FB_CMD_RENDER_THUMB;
     req.page_index = page_index;
     req.a = max_w; req.b = max_h; req.c = theme;
-    req.handle_val = remote_shm;
+    req.handle_val = fc->remote_shm;
 
     FbRespHdr resp;
     if (!rpc(fc, &req, NULL, &resp, NULL) || resp.status != 0) return NULL;

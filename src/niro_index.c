@@ -1,7 +1,7 @@
 #include "niro_index.h"
 
 #define NIRO_IDX_MAGIC   0x5844494E524F4E49ULL /* "NIROINDX" */
-#define NIRO_IDX_VERSION 1u
+#define NIRO_IDX_VERSION 2u
 
 typedef struct NiroIdxHeader {
     uint64_t magic;
@@ -24,18 +24,20 @@ static uint64_t fnv1a_path(const wchar_t *path, uint64_t file_size) {
     return h;
 }
 
+#define NIRO_BLOOM_BIT_MASK ((NIRO_BLOOM_BYTES * 8u) - 1u)
+
 static inline void bloom_set_trigram(uint8_t bloom[NIRO_BLOOM_BYTES], uint32_t a, uint32_t b, uint32_t c) {
     uint32_t h1 = (a * 2654435761u) ^ (b * 2246822519u) ^ (c * 3266489917u);
     uint32_t h2 = (h1 >> 16) ^ (a * 668265263u + b * 374761393u + c * 1597334677u);
-    bloom[(h1 & 255u) >> 3] |= (uint8_t)(1u << (h1 & 7u));
-    bloom[(h2 & 255u) >> 3] |= (uint8_t)(1u << (h2 & 7u));
+    bloom[(h1 & NIRO_BLOOM_BIT_MASK) >> 3] |= (uint8_t)(1u << (h1 & 7u));
+    bloom[(h2 & NIRO_BLOOM_BIT_MASK) >> 3] |= (uint8_t)(1u << (h2 & 7u));
 }
 
 static inline bool bloom_test_trigram(const uint8_t bloom[NIRO_BLOOM_BYTES], uint32_t a, uint32_t b, uint32_t c) {
     uint32_t h1 = (a * 2654435761u) ^ (b * 2246822519u) ^ (c * 3266489917u);
     uint32_t h2 = (h1 >> 16) ^ (a * 668265263u + b * 374761393u + c * 1597334677u);
-    if ((bloom[(h1 & 255u) >> 3] & (uint8_t)(1u << (h1 & 7u))) == 0) return false;
-    if ((bloom[(h2 & 255u) >> 3] & (uint8_t)(1u << (h2 & 7u))) == 0) return false;
+    if ((bloom[(h1 & NIRO_BLOOM_BIT_MASK) >> 3] & (uint8_t)(1u << (h1 & 7u))) == 0) return false;
+    if ((bloom[(h2 & NIRO_BLOOM_BIT_MASK) >> 3] & (uint8_t)(1u << (h2 & 7u))) == 0) return false;
     return true;
 }
 

@@ -2412,6 +2412,7 @@ static LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM l
                 app->is_thumb_tracking = false;
                 invalidate_viewport(app);
             } else if (wParam == IDT_STATUS_MEM) {
+                pdf_engine_check_fallback_idle(app->engine, 10000);
                 invalidate_statusbar(app);
             } else if (wParam == IDT_THUMB_RENDER) {
                 sidebar_on_thumb_timer(app->sidebar, app->engine, app->theme);

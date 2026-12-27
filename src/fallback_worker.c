@@ -141,6 +141,11 @@ static fz_font *win_load_system_fallback_font(fz_context *ctx, int script, int l
     return win_load_system_font(ctx, serif ? "Times" : "Arial", bold, italic, 0);
 }
 
+static void fb_silent_msg(void *user, const char *message) {
+    (void)user;
+    (void)message;
+}
+
 static bool init_mu(FbWorkerState *w) {
     w->mu_heap.heap = HeapCreate(0, 0, 0);
     w->mu_heap.live_bytes = 0;
@@ -152,6 +157,8 @@ static bool init_mu(FbWorkerState *w) {
     w->mu_alloc.free = niro_mu_free;
     w->ctx = fz_new_context(&w->mu_alloc, NULL, NIRO_MUPDF_STORE_BYTES);
     if (!w->ctx) { HeapDestroy(w->mu_heap.heap); w->mu_heap.heap = NULL; return false; }
+    fz_set_warning_callback(w->ctx, fb_silent_msg, NULL);
+    fz_set_error_callback(w->ctx, fb_silent_msg, NULL);
     fz_register_document_handlers(w->ctx);
     fz_install_load_system_font_funcs(w->ctx, win_load_system_font, win_load_system_cjk_font, win_load_system_fallback_font);
     w->dl_page = -1;
@@ -252,10 +259,11 @@ static bool map_shm(FbWorkerState *w, uint64_t handle_val, size_t need_bytes) {
     HANDLE h = (HANDLE)(uintptr_t)handle_val;
     if (w->h_shm == h && w->shm_ptr && w->shm_size >= need_bytes) return true;
     if (w->shm_ptr) { UnmapViewOfFile(w->shm_ptr); w->shm_ptr = NULL; w->shm_size = 0; }
+    if (w->h_shm && w->h_shm != h) { CloseHandle(w->h_shm); }
     w->h_shm = NULL;
     if (!h) return false;
     void *ptr = MapViewOfFile(h, FILE_MAP_WRITE, 0, 0, 0);
-    if (!ptr) return false;
+    if (!ptr) { CloseHandle(h); return false; }
     MEMORY_BASIC_INFORMATION mbi;
     memset(&mbi, 0, sizeof(mbi));
     VirtualQuery(ptr, &mbi, sizeof(mbi));
@@ -712,6 +720,7 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE hPrev, LPWSTR lpCmd, int nShow) {
     }
 
     if (w.shm_ptr) UnmapViewOfFile(w.shm_ptr);
+    if (w.h_shm) CloseHandle(w.h_shm);
     drop_dl(&w);
     if (w.doc && w.ctx) fz_drop_document(w.ctx, w.doc);
     if (w.ctx) fz_drop_context(w.ctx);
