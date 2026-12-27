@@ -149,8 +149,9 @@ bool niro_core_get_page_contents_z(
 /* Gets effective inherited /Resources dictionary for a page (copies into `out_buf` if indirect/ObjStm). */
 bool niro_core_get_page_resources(const NiroCoreDoc *doc, int32_t page_index, NiroBuf *out_buf, NiroSpan *out_dict);
 
-/* Native outline (bookmarks) & page link annotations */
+/* Native outline (bookmarks), /PageLabels formatting & page link annotations */
 PdfOutlineNode *niro_core_load_outline(const NiroCoreDoc *doc);
+bool niro_core_format_page_label(const NiroCoreDoc *doc, int32_t page_index, wchar_t *out, size_t cap);
 int32_t niro_core_load_page_links(const NiroCoreDoc *doc, int32_t page_index, NiroCoreLink *out, int32_t max_links);
 
 #endif /* NIRO_CORE_H */

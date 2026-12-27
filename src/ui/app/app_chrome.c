@@ -119,6 +119,7 @@ static int cmp_appendix(const void *a, const void *b) {
 void app_sync_notes_to_engine(AppState *app) {
     if (!app->notes || app->note_count <= 0) {
         pdf_engine_set_study_highlights(app->engine, NULL, 0);
+        sidebar_set_notes(app->sidebar, NULL, 0);
         return;
     }
     PdfStudyHighlight *hl = (PdfStudyHighlight *)malloc((size_t)app->note_count * sizeof(PdfStudyHighlight));
@@ -131,6 +132,7 @@ void app_sync_notes_to_engine(AppState *app) {
     }
     pdf_engine_set_study_highlights(app->engine, hl, app->note_count);
     free(hl);
+    sidebar_set_notes(app->sidebar, app->notes, app->note_count);
 }
 
 void app_load_notes_for_active_doc(AppState *app, const wchar_t *file_path) {
@@ -170,6 +172,139 @@ void app_add_note_from_selection(AppState *app) {
     app_clear_selection(app);
     wcscpy_s(app->status_override, 256, i18n_tr(STR_STATUS_NOTE_SAVED));
     app_invalidate_viewport(app);
+    app_invalidate_statusbar(app);
+}
+
+void app_edit_note_index(AppState *app, int32_t idx) {
+    if (!app_has_doc(app) || !app->notes || idx < 0 || idx >= app->note_count) return;
+    wchar_t edited[256] = {0};
+    if (!appendix_prompt_name(app->hwnd, app->notes[idx].page_index + 1, app->notes[idx].text,
+                              edited, 256, app->theme, app->ui_font, app->dpi_scale)) return;
+    wcsncpy_s(app->notes[idx].text, 256, edited, _TRUNCATE);
+    storage_save_notes(pdf_engine_path(app->engine), app->notes, app->note_count);
+    app_sync_notes_to_engine(app);
+    wcscpy_s(app->status_override, 256, i18n_tr(STR_STATUS_NOTE_SAVED));
+    app_invalidate_statusbar(app);
+}
+
+void app_set_note_color_index(AppState *app, int32_t idx, uint8_t color_id) {
+    if (!app_has_doc(app) || !app->notes || idx < 0 || idx >= app->note_count) return;
+    app->notes[idx].color_id = (uint8_t)(color_id & 3);
+    storage_save_notes(pdf_engine_path(app->engine), app->notes, app->note_count);
+    app_sync_notes_to_engine(app);
+    app_invalidate_viewport(app);
+}
+
+void app_delete_note_index(AppState *app, int32_t idx) {
+    if (!app_has_doc(app) || !app->notes || idx < 0 || idx >= app->note_count) return;
+    for (int32_t i = idx; i + 1 < app->note_count; i++) app->notes[i] = app->notes[i + 1];
+    app->note_count--;
+    if (app->note_count == 0) { free(app->notes); app->notes = NULL; }
+    storage_save_notes(pdf_engine_path(app->engine), app->notes, app->note_count);
+    app_sync_notes_to_engine(app);
+    app_invalidate_viewport(app);
+}
+
+void app_export_notes_markdown(AppState *app) {
+    if (!app_has_doc(app) || !app->notes || app->note_count <= 0) return;
+    wchar_t save_path[MAX_PATH * 2] = L"notas.md";
+    OPENFILENAMEW ofn; memset(&ofn, 0, sizeof(ofn));
+    ofn.lStructSize = sizeof(ofn);
+    ofn.hwndOwner = app->hwnd;
+    ofn.lpstrFilter = L"Markdown (*.md)\0*.md\0All files (*.*)\0*.*\0";
+    ofn.lpstrFile = save_path;
+    ofn.nMaxFile = MAX_PATH * 2;
+    ofn.lpstrDefExt = L"md";
+    ofn.Flags = OFN_OVERWRITEPROMPT | OFN_NOCHANGEDIR;
+    if (!GetSaveFileNameW(&ofn)) return;
+
+    HANDLE hf = CreateFileW(save_path, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+    if (hf == INVALID_HANDLE_VALUE) return;
+    DocumentTab *tab = tabs_active(&app->tabs);
+    wchar_t hdr_w[512];
+    swprintf_s(hdr_w, 512, L"# %s\r\n\r\n", tab ? tab->file_name : L"Notas");
+    char u8[2048];
+    int n = WideCharToMultiByte(CP_UTF8, 0, hdr_w, -1, u8, sizeof(u8), NULL, NULL);
+    DWORD wr = 0;
+    if (n > 1) WriteFile(hf, u8, (DWORD)(n - 1), &wr, NULL);
+
+    static const wchar_t *const cols_es[4] = { L"Amarillo", L"Verde", L"Azul", L"Rosa" };
+    static const wchar_t *const cols_en[4] = { L"Yellow", L"Green", L"Blue", L"Pink" };
+    const wchar_t *const *cols = i18n_is_en() ? cols_en : cols_es;
+    for (int32_t i = 0; i < app->note_count; i++) {
+        const StudyNote *sn = &app->notes[i];
+        wchar_t line_w[512];
+        wchar_t plbl[48] = {0};
+        bool has_lbl = pdf_engine_format_page_label(app->engine, sn->page_index, plbl, 48);
+        if (has_lbl)
+            swprintf_s(line_w, 512, L"- **Pág. %d (%s)** [%s]: %s\r\n", sn->page_index + 1, plbl, cols[sn->color_id & 3], sn->text[0] ? sn->text : L"—");
+        else
+            swprintf_s(line_w, 512, L"- **Pág. %d** [%s]: %s\r\n", sn->page_index + 1, cols[sn->color_id & 3], sn->text[0] ? sn->text : L"—");
+        int ln = WideCharToMultiByte(CP_UTF8, 0, line_w, -1, u8, sizeof(u8), NULL, NULL);
+        if (ln > 1) WriteFile(hf, u8, (DWORD)(ln - 1), &wr, NULL);
+    }
+    CloseHandle(hf);
+    wcscpy_s(app->status_override, 256, i18n_tr(STR_STATUS_NOTES_EXPORTED));
+    app_invalidate_statusbar(app);
+}
+
+void app_toggle_snapshot_mode(AppState *app) {
+    if (!app_has_doc(app)) return;
+    app->snapshot_mode = !app->snapshot_mode;
+    app->is_dragging_snapshot = false;
+    if (app->snapshot_mode) wcscpy_s(app->status_override, 256, i18n_tr(STR_STATUS_SNAPSHOT_ON));
+    else app->status_override[0] = L'\0';
+    app_invalidate_viewport(app);
+    app_invalidate_statusbar(app);
+}
+
+void app_copy_snapshot_rect(AppState *app, RECT vr_rel) {
+    int x0 = vr_rel.left < vr_rel.right ? vr_rel.left : vr_rel.right;
+    int x1 = vr_rel.left < vr_rel.right ? vr_rel.right : vr_rel.left;
+    int y0 = vr_rel.top < vr_rel.bottom ? vr_rel.top : vr_rel.bottom;
+    int y1 = vr_rel.top < vr_rel.bottom ? vr_rel.bottom : vr_rel.top;
+    int w = x1 - x0, h = y1 - y0;
+    if (w < 4 || h < 4) return;
+    RECT vr; app_get_viewport_rect(app, &vr);
+    UpdateWindow(app->hwnd);
+    HDC src = GetDC(app->hwnd);
+    if (!src) return;
+    HDC mdc = CreateCompatibleDC(src);
+    BITMAPINFO bmi; memset(&bmi, 0, sizeof(bmi));
+    bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+    bmi.bmiHeader.biWidth = w; bmi.bmiHeader.biHeight = h;
+    bmi.bmiHeader.biPlanes = 1; bmi.bmiHeader.biBitCount = 24; bmi.bmiHeader.biCompression = BI_RGB;
+    int stride = ((w * 3 + 3) & ~3);
+    DWORD img_bytes = (DWORD)(stride * h);
+    void *bits = NULL;
+    HBITMAP hbmp = CreateDIBSection(src, &bmi, DIB_RGB_COLORS, &bits, NULL, 0);
+    if (mdc && hbmp && bits) {
+        SelectObject(mdc, hbmp);
+        BitBlt(mdc, 0, 0, w, h, src, vr.left + x0, vr.top + y0, SRCCOPY);
+        GdiFlush();
+        HGLOBAL hg = GlobalAlloc(GMEM_MOVEABLE, sizeof(BITMAPINFOHEADER) + img_bytes);
+        if (hg) {
+            uint8_t *dst = (uint8_t *)GlobalLock(hg);
+            if (dst) {
+                memcpy(dst, &bmi.bmiHeader, sizeof(BITMAPINFOHEADER));
+                memcpy(dst + sizeof(BITMAPINFOHEADER), bits, img_bytes);
+                GlobalUnlock(hg);
+                if (OpenClipboard(app->hwnd)) {
+                    EmptyClipboard();
+                    SetClipboardData(CF_DIB, hg);
+                    CloseClipboard();
+                    wcscpy_s(app->status_override, 256, i18n_tr(STR_STATUS_SNAPSHOT_COPIED));
+                } else {
+                    GlobalFree(hg);
+                }
+            } else {
+                GlobalFree(hg);
+            }
+        }
+    }
+    if (hbmp) DeleteObject(hbmp);
+    if (mdc) DeleteDC(mdc);
+    ReleaseDC(app->hwnd, src);
     app_invalidate_statusbar(app);
 }
 
@@ -517,15 +652,21 @@ void app_paint_statusbar(AppState *app, HDC hdc) {
         if (app->auto_crop) swprintf(crop_tag, 32, L"  |  %s", i18n_tr(STR_STATUS_CROP_TAG));
         wchar_t search_tag[32] = {0};
         if (search_client_is_running(app->search)) swprintf(search_tag, 32, L"  |  %s", i18n_tr(STR_STATUS_SEARCHING));
+        wchar_t lbl_tag[48] = {0};
+        if (pdf_engine_format_page_label(app->engine, app->current_page, lbl_tag, 48)) {
+            wchar_t tmp[48];
+            swprintf_s(tmp, 48, L"[%s]  |  ", lbl_tag);
+            memmove(lbl_tag, tmp, sizeof(lbl_tag));
+        }
         if (rot != 0) {
             swprintf(status, 320,
-                L"%d × %d mm  |  %.1f%%  |  %.0f%%  |  %d°  |  %s%s  |  RAM: %.1f MB (Priv %.1f MB)%s",
-                mm_w, mm_h, pct, app->zoom * 100.0, rot, mode_lbl, crop_tag,
+                L"%s%d × %d mm  |  %.1f%%  |  %.0f%%  |  %d°  |  %s%s  |  RAM: %.1f MB (Priv %.1f MB)%s",
+                lbl_tag, mm_w, mm_h, pct, app->zoom * 100.0, rot, mode_lbl, crop_tag,
                 (double)ws_kb / 1024.0, (double)priv_kb / 1024.0, search_tag);
         } else {
             swprintf(status, 320,
-                L"%d × %d mm  |  %.1f%%  |  %.0f%%  |  %s%s  |  RAM: %.1f MB (Priv %.1f MB)%s",
-                mm_w, mm_h, pct, app->zoom * 100.0, mode_lbl, crop_tag,
+                L"%s%d × %d mm  |  %.1f%%  |  %.0f%%  |  %s%s  |  RAM: %.1f MB (Priv %.1f MB)%s",
+                lbl_tag, mm_w, mm_h, pct, app->zoom * 100.0, mode_lbl, crop_tag,
                 (double)ws_kb / 1024.0, (double)priv_kb / 1024.0, search_tag);
         }
     } else {
@@ -631,6 +772,7 @@ void app_show_page_context_menu(AppState *app, int screen_x, int screen_y) {
         AppendMenuW(menu, MF_SEPARATOR, 0, NULL);
     }
     AppendMenuW(menu, MF_STRING, IDM_PRINT, i18n_tr(STR_CTX_PRINT));
+    AppendMenuW(menu, MF_STRING, IDM_SNAPSHOT, i18n_tr(STR_CTX_SNAPSHOT));
     AppendMenuW(menu, MF_STRING, IDM_REVEAL_FILE, i18n_tr(STR_CTX_REVEAL_FILE));
     AppendMenuW(menu, MF_SEPARATOR, 0, NULL);
     wchar_t mark_lbl[128];

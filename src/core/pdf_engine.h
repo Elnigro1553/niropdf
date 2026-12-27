@@ -186,9 +186,10 @@ HBITMAP pdf_engine_render_thumbnail(
     int *out_w,
     int *out_h);
 
-/* Outline (bookmarks) */
+/* Outline (bookmarks) & /PageLabels */
 PdfOutlineNode *pdf_engine_load_outline(PdfEngineState *eng);
 void pdf_engine_free_outline(PdfOutlineNode *root);
+bool pdf_engine_format_page_label(PdfEngineState *eng, int32_t page_index, wchar_t *out, size_t cap);
 
 /* Coordinate conversion helper (screen-relative viewport px -> PDF page coords) */
 bool pdf_engine_viewport_to_page_pt(

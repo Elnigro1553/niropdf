@@ -14,6 +14,9 @@
 #define FILTER_BAR_H_LOGICAL   36
 #define OUTLINE_ROW_H_LOGICAL  24
 #define RESULT_ITEM_H_LOGICAL  54
+#define RESULT_HDR_H_LOGICAL   24
+#define NOTE_BAR_H_LOGICAL     34
+#define NOTE_ITEM_H_LOGICAL    58
 
 #define IDC_SB_FILTER         4001
 #define IDT_SB_FILTER         1
@@ -47,6 +50,7 @@ struct SidebarState {
     HWND tree;
     HWND thumbs;
     HWND results;
+    HWND notes_wnd;
     HFONT font;
     HFONT font_bold;
     HBRUSH edit_bg;
@@ -55,7 +59,7 @@ struct SidebarState {
 
     bool visible;
     int width_px;
-    int active_tab; /* 0 = Índice, 1 = Miniaturas, 2 = Resultados */
+    int active_tab; /* 0 = Índice, 1 = Miniaturas, 2 = Resultados, 3 = Notas */
     bool outline_loaded;
     bool has_outline_items;
     bool filter_has_text;
@@ -73,6 +77,10 @@ struct SidebarState {
     int32_t current_page;
     int thumb_scroll_y;
     int results_scroll_y;
+    int notes_scroll_y;
+    int32_t hover_note;
+    const StudyNote *notes_ptr;
+    int32_t note_count;
     int32_t active_match;
     SearchClient *search;
     uint32_t tick;
@@ -93,6 +101,7 @@ void sb_update_virtual_scrollbar(HWND hwnd, int32_t item_count, int item_h, int 
 void sb_update_outline_scrollbar(SidebarState *sb);
 void sb_update_thumb_scrollbar(SidebarState *sb);
 void sb_update_results_scrollbar(SidebarState *sb);
+void sb_update_notes_scrollbar(SidebarState *sb);
 void sb_update_tab0_visibility(SidebarState *sb);
 void sb_rebuild_outline_tree(SidebarState *sb);
 void sb_ensure_outline_loaded(SidebarState *sb, PdfEngineState *eng);
@@ -100,5 +109,6 @@ void sb_ensure_outline_loaded(SidebarState *sb, PdfEngineState *eng);
 LRESULT CALLBACK sb_OutlineWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam);
 LRESULT CALLBACK sb_ThumbsWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam);
 LRESULT CALLBACK sb_ResultsWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam);
+LRESULT CALLBACK sb_NotesWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam);
 
 #endif /* NIRO_SIDEBAR_INTERNAL_H */

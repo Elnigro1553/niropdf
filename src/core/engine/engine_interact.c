@@ -174,6 +174,11 @@ void pdf_engine_free_outline(PdfOutlineNode *root) {
     }
 }
 
+bool pdf_engine_format_page_label(PdfEngineState *eng, int32_t page_index, wchar_t *out, size_t cap) {
+    if (!eng || !eng->core || !out || cap < 2) return false;
+    return niro_core_format_page_label(eng->core, page_index, out, cap);
+}
+
 /* --- Viewport <-> PDF coordinate mapping & interaction --- */
 
 bool pdf_engine_viewport_to_page_pt(

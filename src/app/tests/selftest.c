@@ -335,6 +335,25 @@ static bool create_form_merge_pdf(const wchar_t *path_w) {
     return write_objs_pdf(path_w, objs, 7);
 }
 
+static bool create_page_labels_pdf(const wchar_t *path_w) {
+    /* 5 pages: 0..1 lowercase roman (i, ii), 2..3 prefix A- + decimal starting at 3 (A-3, A-4), 4 uppercase alpha (A) */
+    const char *cs = "BT /F1 12 Tf 40 700 Td (Page label test) Tj ET";
+    char cobj[128];
+    snprintf(cobj, sizeof(cobj), "<< /Length %zu >>\nstream\n%s\nendstream", strlen(cs), cs);
+    const char *objs[9] = {
+        "<< /Type /Catalog /Pages 2 0 R /PageLabels << /Nums [ 0 << /S /r >> 2 << /P (A-) /S /D /St 3 >> 4 << /S /A >> ] >> >>",
+        "<< /Type /Pages /Count 5 /Kids [ 4 0 R 5 0 R 6 0 R 7 0 R 8 0 R ] >>",
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>",
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Resources << /Font << /F1 3 0 R >> >> /Contents 9 0 R >>",
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Resources << /Font << /F1 3 0 R >> >> /Contents 9 0 R >>",
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Resources << /Font << /F1 3 0 R >> >> /Contents 9 0 R >>",
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Resources << /Font << /F1 3 0 R >> >> /Contents 9 0 R >>",
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Resources << /Font << /F1 3 0 R >> >> /Contents 9 0 R >>",
+        cobj
+    };
+    return write_objs_pdf(path_w, objs, 9);
+}
+
 static bool create_smart_dark_photo_pdf(const wchar_t *path_w) {
     /* 64x64 bright red RGB photo image (should stay red, NOT turn dark cyan, in Dark Mode) */
     const size_t img_len = 64u * 64u * 3u;
@@ -1122,6 +1141,41 @@ int run_selftest(void) {
             pdf_engine_close(e2);
         }
         ST_CHECK(dk_ok, "Smart Dark Mode preserves 64x64 color photos while darkening page");
+
+        /* 16. /PageLabels number tree formatting (roman, prefix+decimal, alpha) */
+        bool pl_ok = false;
+        wchar_t p_pl[MAX_PATH * 2];
+        swprintf(p_pl, MAX_PATH * 2, L"%s\\pagelabels.pdf", test_dir);
+        if (create_page_labels_pdf(p_pl) && pdf_engine_open_ex(e2, p_pl, NULL, &pc, &pw, &ph, &npw, err, 256)) {
+            wchar_t l0[32] = {0}, l1[32] = {0}, l2[32] = {0}, l3[32] = {0}, l4[32] = {0};
+            bool ok0 = pdf_engine_format_page_label(e2, 0, l0, 32);
+            bool ok1 = pdf_engine_format_page_label(e2, 1, l1, 32);
+            bool ok2 = pdf_engine_format_page_label(e2, 2, l2, 32);
+            bool ok3 = pdf_engine_format_page_label(e2, 3, l3, 32);
+            bool ok4 = pdf_engine_format_page_label(e2, 4, l4, 32);
+            pl_ok = ok0 && ok1 && ok2 && ok3 && ok4 &&
+                    wcscmp(l0, L"i") == 0 && wcscmp(l1, L"ii") == 0 &&
+                    wcscmp(l2, L"A-3") == 0 && wcscmp(l3, L"A-4") == 0 &&
+                    wcscmp(l4, L"A") == 0;
+            pdf_engine_close(e2);
+        }
+        ST_CHECK(pl_ok, "/PageLabels formats lowercase roman, prefixed decimal, and alpha");
+
+        /* 17. Whole-word search rejects partial prefix 'jes' inside 'jesus' */
+        bool ww_ok = false;
+        if (pdf_engine_open_ex(e2, p_valid, NULL, &pc, &pw, &ph, &npw, err, 256)) {
+            SearchClient *scw = search_client_create(NULL);
+            search_client_start_ex(scw, e2, L"jes", 0, false, true);
+            search_client_wait(scw);
+            int32_t m_part = search_client_match_count(scw);
+            search_client_start_ex(scw, e2, L"jesus", 0, false, true);
+            search_client_wait(scw);
+            int32_t m_full = search_client_match_count(scw);
+            search_client_destroy(scw);
+            pdf_engine_close(e2);
+            ww_ok = (m_part == 0 && m_full == 2);
+        }
+        ST_CHECK(ww_ok, "whole-word search rejects partial 'jes' and matches 'jesus'");
 
         pdf_engine_destroy(e2);
     }

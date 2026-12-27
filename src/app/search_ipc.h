@@ -23,6 +23,14 @@ bool search_client_start(
     int32_t start_page,
     bool match_case);
 
+bool search_client_start_ex(
+    SearchClient *sc,
+    PdfEngineState *eng,
+    const wchar_t *query_w,
+    int32_t start_page,
+    bool match_case,
+    bool whole_word);
+
 void search_client_cancel(SearchClient *sc);
 void search_client_clear(SearchClient *sc);
 void search_client_wait(SearchClient *sc);

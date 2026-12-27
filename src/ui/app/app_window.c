@@ -223,6 +223,17 @@ static LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM l
                 /* Single atomic BitBlt eliminates visible top-to-bottom tearing */
                 BitBlt(hdc, vr.left, vr.top, vw, vh, app->vp_dc, 0, 0, SRCCOPY);
             }
+            if (app->snapshot_mode && app->is_dragging_snapshot) {
+                int sx0 = (app->snap_start.x < app->snap_cur.x ? app->snap_start.x : app->snap_cur.x) + vr.left;
+                int sx1 = (app->snap_start.x < app->snap_cur.x ? app->snap_cur.x : app->snap_start.x) + vr.left;
+                int sy0 = (app->snap_start.y < app->snap_cur.y ? app->snap_start.y : app->snap_cur.y) + vr.top;
+                int sy1 = (app->snap_start.y < app->snap_cur.y ? app->snap_cur.y : app->snap_start.y) + vr.top;
+                HPEN sp = CreatePen(PS_DASH, 1, RGB(37, 99, 235));
+                HPEN op = (HPEN)SelectObject(hdc, sp);
+                HBRUSH ob = (HBRUSH)SelectObject(hdc, GetStockObject(NULL_BRUSH));
+                Rectangle(hdc, sx0, sy0, sx1, sy1);
+                SelectObject(hdc, ob); SelectObject(hdc, op); DeleteObject(sp);
+            }
             if (use_bb || use_nc_direct) {
                 SetTimer(hwnd, IDT_FREE_BACKBUF, 500, NULL);
             }
@@ -263,6 +274,13 @@ static LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM l
                 SetFocus(hwnd);
                 int vx = mx - vr.left;
                 int vy = my - vr.top;
+                if (app->snapshot_mode) {
+                    app->is_dragging_snapshot = true;
+                    app->snap_start = (POINT){ vx, vy };
+                    app->snap_cur = app->snap_start;
+                    SetCapture(hwnd);
+                    return 0;
+                }
                 app->mouse_down_pt.x = vx;
                 app->mouse_down_pt.y = vy;
 
@@ -405,6 +423,16 @@ static LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM l
             }
 
             RECT vr; app_get_viewport_rect(app, &vr);
+            if (app->snapshot_mode && app->is_dragging_snapshot && (wParam & MK_LBUTTON)) {
+                app->snap_cur = (POINT){ mx - vr.left, my - vr.top };
+                SetCursor(LoadCursorW(NULL, IDC_CROSS));
+                app_invalidate_viewport(app);
+                return 0;
+            }
+            if (app->snapshot_mode && mx >= vr.left && mx < vr.right && my >= vr.top && my < vr.bottom) {
+                SetCursor(LoadCursorW(NULL, IDC_CROSS));
+                return 0;
+            }
             if (app->is_selecting_text && (wParam & MK_LBUTTON)) {
                 int vx = mx - vr.left;
                 int vy = my - vr.top;
@@ -465,7 +493,25 @@ static LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM l
                     }
                     int32_t cidx = pdf_engine_hit_test_char(app->engine, pidx, px, py, 6.0f);
                     SetCursor(LoadCursorW(NULL, cidx >= 0 ? IDC_IBEAM : IDC_ARROW));
-                    if (app->status_override[0]) {
+                    /* Hover tooltip over study highlights */
+                    const wchar_t *hover_note = NULL;
+                    if (app->notes && app->note_count > 0) {
+                        for (int32_t ni = 0; ni < app->note_count; ni++) {
+                            const StudyNote *sn = &app->notes[ni];
+                            if (sn->page_index == pidx && px >= sn->x0 && px <= sn->x1 && py >= sn->y0 && py <= sn->y1) {
+                                hover_note = sn->text[0] ? sn->text : i18n_tr(STR_SB_NOTE_NO_TEXT);
+                                break;
+                            }
+                        }
+                    }
+                    if (hover_note) {
+                        app->hover_note_active = true;
+                        swprintf_s(app->status_override, 256, L"📝 %s", hover_note);
+                        app_invalidate_statusbar(app);
+                        return 0;
+                    }
+                    if (app->hover_note_active || app->status_override[0]) {
+                        app->hover_note_active = false;
                         app->status_override[0] = L'\0';
                         app_invalidate_statusbar(app);
                     }
@@ -477,6 +523,15 @@ static LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM l
         }
 
         case WM_LBUTTONUP: {
+            if (app->is_dragging_snapshot) {
+                app->is_dragging_snapshot = false;
+                app->snapshot_mode = false;
+                ReleaseCapture();
+                RECT sr = { app->snap_start.x, app->snap_start.y, app->snap_cur.x, app->snap_cur.y };
+                app_invalidate_viewport(app);
+                app_copy_snapshot_rect(app, sr);
+                return 0;
+            }
             if (app->is_dragging_splitter) {
                 app->is_dragging_splitter = false;
                 ReleaseCapture();
@@ -783,12 +838,18 @@ static LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM l
                     search_overlay_set_match_case(app->search_ov, app->search_match_case);
                     if (app->search_bar_visible) app_execute_search(app);
                     break;
+                case IDC_SO_WHOLE_WORD:
+                    app->search_whole_word = !app->search_whole_word;
+                    search_overlay_set_whole_word(app->search_ov, app->search_whole_word);
+                    if (app->search_bar_visible) app_execute_search(app);
+                    break;
                 case IDC_BTN_THEME:      app_cycle_theme(app); break;
                 case IDC_BTN_FULLSCREEN: app_toggle_fullscreen(app); break;
                 case IDM_COPY_TEXT:      app_copy_selected_text(app); break;
                 case IDM_NOTE_ADD:       app_add_note_from_selection(app); break;
                 case IDM_NOTE_CLEAR_PAGE:app_clear_notes_on_current_page(app); break;
                 case IDM_REVEAL_FILE:    app_reveal_active_file_in_explorer(app); break;
+                case IDM_SNAPSHOT:       app_toggle_snapshot_mode(app); break;
                 case IDM_PRINT:          app_do_print_active(app); break;
                 case IDM_AP_MARK:        app_mark_current_page_as_appendix(app); break;
                 case IDM_SESS_NEW:       app_create_new_session(app, true); break;
@@ -826,6 +887,24 @@ static LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM l
         case WM_APP_SIDEBAR_MATCH:
             app_jump_to_match(app, (int32_t)wParam);
             return 0;
+
+        case WM_APP_SIDEBAR_NOTE_GOTO: {
+            int32_t ni = (int32_t)wParam;
+            if (app->notes && ni >= 0 && ni < app->note_count) {
+                app_go_to_page(app, app->notes[ni].page_index, false, true);
+            }
+            return 0;
+        }
+
+        case WM_APP_SIDEBAR_NOTE_ACTION: {
+            int act = (int)wParam;
+            int32_t ni = (int32_t)lParam;
+            if (act == 0) app_export_notes_markdown(app);
+            else if (act == 1) app_edit_note_index(app, ni);
+            else if (act == 2) app_delete_note_index(app, ni);
+            else if (act >= 10 && act <= 13) app_set_note_color_index(app, ni, (uint8_t)(act - 10));
+            return 0;
+        }
 
         case WM_APP_SEARCH_PROGRESS:
             app_update_search_label(app);
@@ -1126,6 +1205,10 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPWSTR lpCmdLi
                 app_toggle_auto_crop(&app);
                 continue;
             }
+            if (ctrl && shift && msg.wParam == 'S' && app_has_doc(&app)) {
+                app_toggle_snapshot_mode(&app);
+                continue;
+            }
             if (ctrl && shift && msg.wParam == 'L') {
                 app_toggle_language(&app);
                 continue;
@@ -1169,6 +1252,7 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPWSTR lpCmdLi
             }
 
             if (msg.wParam == VK_ESCAPE) {
+                if (app.snapshot_mode) { app.snapshot_mode = false; app.is_dragging_snapshot = false; app.status_override[0] = L'\0'; app_invalidate_viewport(&app); app_invalidate_statusbar(&app); continue; }
                 if (app.search_bar_visible) { app_toggle_search_bar(&app, false); continue; }
                 if (app.sel.char_count > 0) { app_clear_selection(&app); app_invalidate_viewport(&app); continue; }
                 if (app.is_fullscreen) { app_toggle_fullscreen(&app); continue; }

@@ -11,6 +11,7 @@ struct SearchClient {
     wchar_t query_w[256];
     int32_t start_page;
     bool match_case;
+    bool whole_word;
 
     SearchMatch *matches;
     SearchSnippet *snippets;
@@ -162,6 +163,16 @@ typedef struct MtHit {
     SearchSnippet snip;
 } MtHit;
 
+static inline bool sc_is_word_cp(uint32_t cp) {
+    if (cp >= '0' && cp <= '9') return true;
+    if (cp >= 'A' && cp <= 'Z') return true;
+    if (cp >= 'a' && cp <= 'z') return true;
+    if (cp == '_') return true;
+    if (cp >= 0xC0 && cp <= 0x024F) return true;
+    if (cp >= 0x0370 && cp <= 0x04FF) return true;
+    return false;
+}
+
 typedef struct MtSearchCtx {
     SearchClient *sc;
     const NiroCoreDoc *core;
@@ -170,6 +181,7 @@ typedef struct MtSearchCtx {
     const uint32_t *qnorm;
     size_t qlen;
     bool match_case;
+    bool whole_word;
     volatile LONG next_step;
     volatile LONG notified_first;
 
@@ -267,6 +279,10 @@ static DWORD WINAPI mt_worker_proc(LPVOID param) {
                     if (vec.items[i + j].norm_cp != mc->qnorm[j]) { hit = false; break; }
                 }
                 if (!hit) { i++; continue; }
+                if (mc->whole_word) {
+                    if (i > 0 && sc_is_word_cp(vec.items[i - 1].norm_cp)) { i++; continue; }
+                    if (i + mc->qlen < vec.len && sc_is_word_cp(vec.items[i + mc->qlen].norm_cp)) { i++; continue; }
+                }
 
                 SearchSnippet snip;
                 build_snippet_from_extracted(vec.items, vec.len, i, mc->qlen, &snip);
@@ -346,6 +362,7 @@ static DWORD WINAPI search_thread_proc(LPVOID param) {
         mc.qnorm = qnorm;
         mc.qlen = qlen;
         mc.match_case = sc->match_case;
+        mc.whole_word = sc->whole_word;
         InitializeCriticalSection(&mc.hits_cs);
 
         NiroIndexView idx_view;
@@ -448,6 +465,10 @@ static DWORD WINAPI search_thread_proc(LPVOID param) {
                     if (buf.chars[i + j].norm_cp != qnorm[j]) { hit = false; break; }
                 }
                 if (!hit) { i++; continue; }
+                if (sc->whole_word) {
+                    if (i > 0 && sc_is_word_cp(buf.chars[i - 1].norm_cp)) { i++; continue; }
+                    if (i + qlen < buf.len && sc_is_word_cp(buf.chars[i + qlen].norm_cp)) { i++; continue; }
+                }
 
                 SearchSnippet snip;
                 build_snippet(&buf, i, qlen, &snip);
@@ -540,13 +561,14 @@ void search_client_wait(SearchClient *sc) {
     sc->thread_handle = NULL;
 }
 
-bool search_client_start(SearchClient *sc, PdfEngineState *eng, const wchar_t *query_w, int32_t start_page, bool match_case) {
+bool search_client_start_ex(SearchClient *sc, PdfEngineState *eng, const wchar_t *query_w, int32_t start_page, bool match_case, bool whole_word) {
     if (!sc || !eng || !pdf_engine_is_open(eng) || !query_w || !*query_w) return false;
     search_client_clear(sc);
     sc->eng = eng;
     wcsncpy_s(sc->query_w, 256, query_w, _TRUNCATE);
     sc->start_page = start_page;
     sc->match_case = match_case;
+    sc->whole_word = whole_word;
     sc->start_ms = niro_now_ms();
     sc->first_match_ms = -1.0;
     InterlockedExchange(&sc->cancel_flag, 0);
@@ -555,6 +577,10 @@ bool search_client_start(SearchClient *sc, PdfEngineState *eng, const wchar_t *q
     if (!sc->thread_handle) { InterlockedExchange(&sc->running, 0); return false; }
     SetThreadPriority(sc->thread_handle, THREAD_PRIORITY_BELOW_NORMAL);
     return true;
+}
+
+bool search_client_start(SearchClient *sc, PdfEngineState *eng, const wchar_t *query_w, int32_t start_page, bool match_case) {
+    return search_client_start_ex(sc, eng, query_w, start_page, match_case, false);
 }
 
 bool search_client_is_running(const SearchClient *sc) {

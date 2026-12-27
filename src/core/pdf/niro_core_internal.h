@@ -33,6 +33,13 @@ typedef struct PageObjHashSlot {
     int32_t page_index;
 } PageObjHashSlot;
 
+typedef struct NiroPageLabelRange {
+    int32_t start_page;
+    int32_t start_num;
+    char style;      /* 0=none, 'D', 'R', 'r', 'A', 'a' */
+    char prefix[24]; /* UTF-8 prefix */
+} NiroPageLabelRange;
+
 struct NiroCoreDoc {
     wchar_t path_w[MAX_PATH * 2];
     HANDLE h_file;
@@ -48,6 +55,9 @@ struct NiroCoreDoc {
     NiroPageInfo *pages;
     int32_t page_count;
     int32_t page_cap;
+
+    NiroPageLabelRange *label_ranges; /* NULL when PDF has no /PageLabels (0 bytes!) */
+    int32_t label_range_count;
 
     PageObjHashSlot *page_hash;
     uint32_t page_hash_mask;

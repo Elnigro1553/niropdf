@@ -10,6 +10,7 @@
 #define IDC_SO_LABEL      1024
 #define IDC_SO_CLOSE      1025
 #define IDC_SO_RESULTS    1026
+#define IDC_SO_WHOLE_WORD 1027
 
 #define WM_APP_SEARCH_TEXT_CHANGED (WM_APP + 30)
 
@@ -22,6 +23,7 @@ void search_overlay_layout(SearchOverlay *ov, RECT viewport_rc, bool visible);
 void search_overlay_apply_theme(SearchOverlay *ov, ReadingTheme theme);
 void search_overlay_refresh_lang(SearchOverlay *ov);
 void search_overlay_set_match_case(SearchOverlay *ov, bool match_case);
+void search_overlay_set_whole_word(SearchOverlay *ov, bool whole_word);
 void search_overlay_set_status(SearchOverlay *ov, const wchar_t *text);
 HWND search_overlay_get_edit(const SearchOverlay *ov);
 void search_overlay_focus_edit(SearchOverlay *ov);

@@ -9,14 +9,16 @@ int sb_spx(const SidebarState *sb, int logical) {
 /* --- Sidebar Host Window --- */
 
 static void switch_sidebar_tab(SidebarState *sb, int new_tab) {
-    if (new_tab < 0 || new_tab > 2 || new_tab == sb->active_tab) return;
+    if (new_tab < 0 || new_tab > 3 || new_tab == sb->active_tab) return;
     sb->active_tab = new_tab;
     if (new_tab != 1) sb_clear_thumb_cache(sb);
     sb_update_tab0_visibility(sb);
     ShowWindow(sb->thumbs, new_tab == 1 ? SW_SHOW : SW_HIDE);
     ShowWindow(sb->results, new_tab == 2 ? SW_SHOW : SW_HIDE);
+    ShowWindow(sb->notes_wnd, new_tab == 3 ? SW_SHOW : SW_HIDE);
     if (new_tab == 1) { sb_update_thumb_scrollbar(sb); InvalidateRect(sb->thumbs, NULL, FALSE); }
     else if (new_tab == 2) { sb_update_results_scrollbar(sb); InvalidateRect(sb->results, NULL, FALSE); }
+    else if (new_tab == 3) { sb_update_notes_scrollbar(sb); InvalidateRect(sb->notes_wnd, NULL, FALSE); }
     InvalidateRect(sb->host, NULL, FALSE);
 }
 
@@ -40,9 +42,9 @@ static LRESULT CALLBACK SidebarHostProc(HWND hwnd, UINT msg, WPARAM wParam, LPAR
 
             RECT top_rc = { 0, 0, w, tab_h };
             HBRUSH br = CreateSolidBrush(pal.surface_bg); FillRect(hdc, &top_rc, br); DeleteObject(br);
-            int t0 = w / 3, t1 = (w * 2) / 3;
-            RECT tr[3] = { { 0, 0, t0, tab_h }, { t0, 0, t1, tab_h }, { t1, 0, w - 1, tab_h } };
-            const wchar_t *labels[3] = { i18n_tr(STR_SB_BOOKMARKS), i18n_tr(STR_SB_THUMBNAILS), i18n_tr(STR_SB_RESULTS) };
+            int t0 = w / 4, t1 = w / 2, t2 = (w * 3) / 4;
+            RECT tr[4] = { { 0, 0, t0, tab_h }, { t0, 0, t1, tab_h }, { t1, 0, t2, tab_h }, { t2, 0, w - 1, tab_h } };
+            const wchar_t *labels[4] = { i18n_tr(STR_SB_BOOKMARKS), i18n_tr(STR_SB_THUMBNAILS), i18n_tr(STR_SB_RESULTS), i18n_tr(STR_SB_NOTES) };
             HBRUSH act_br = CreateSolidBrush(pal.sidebar_bg); FillRect(hdc, &tr[sb->active_tab], act_br); DeleteObject(act_br);
             RECT acc = { tr[sb->active_tab].left, tab_h - sb_spx(sb, 2), tr[sb->active_tab].right, tab_h };
             HBRUSH abr = CreateSolidBrush(pal.btn_active_border); FillRect(hdc, &acc, abr); DeleteObject(abr);
@@ -55,7 +57,7 @@ static LRESULT CALLBACK SidebarHostProc(HWND hwnd, UINT msg, WPARAM wParam, LPAR
 
             SetBkMode(hdc, TRANSPARENT);
             HFONT oldf = (HFONT)SelectObject(hdc, sb->font);
-            for (int i = 0; i < 3; i++) {
+            for (int i = 0; i < 4; i++) {
                 SelectObject(hdc, i == sb->active_tab ? sb->font_bold : sb->font);
                 SetTextColor(hdc, i == sb->active_tab ? pal.btn_active_fg : pal.text_secondary);
                 DrawTextW(hdc, labels[i], -1, &tr[i], DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
@@ -92,7 +94,7 @@ static LRESULT CALLBACK SidebarHostProc(HWND hwnd, UINT msg, WPARAM wParam, LPAR
             int mx = (short)LOWORD(lParam), my = (short)HIWORD(lParam);
             RECT rc; GetClientRect(hwnd, &rc);
             int w = rc.right - rc.left, tab_h = sb_spx(sb, SIDEBAR_TAB_H_LOGICAL);
-            if (my < tab_h && w > 0) switch_sidebar_tab(sb, (mx < w / 3) ? 0 : ((mx < (w * 2) / 3) ? 1 : 2));
+            if (my < tab_h && w > 0) switch_sidebar_tab(sb, (mx * 4) / w);
             return 0;
         }
 
@@ -129,13 +131,14 @@ SidebarState *sidebar_create(HWND parent, HFONT font) {
         wc.lpfnWndProc = sb_OutlineWndProc;   wc.lpszClassName = L"NiroSidebarOutline"; RegisterClassExW(&wc);
         wc.lpfnWndProc = sb_ThumbsWndProc;    wc.lpszClassName = L"NiroSidebarThumbs";  RegisterClassExW(&wc);
         wc.lpfnWndProc = sb_ResultsWndProc;   wc.lpszClassName = L"NiroSidebarResults"; RegisterClassExW(&wc);
+        wc.lpfnWndProc = sb_NotesWndProc;     wc.lpszClassName = L"NiroSidebarNotes";   RegisterClassExW(&wc);
         registered = true;
     }
 
     SidebarState *sb = (SidebarState *)calloc(1, sizeof(SidebarState));
     if (!sb) return NULL;
     sb->parent = parent; sb->font = font; sb->dpi_scale = 1.0; sb->width_px = 248;
-    sb->active_tab = 0; sb->active_match = -1; sb->selected_row = -1; sb->hover_row = -1;
+    sb->active_tab = 0; sb->active_match = -1; sb->selected_row = -1; sb->hover_row = -1; sb->hover_note = -1;
     for (int i = 0; i < MAX_THUMB_CACHE; i++) sb->cache[i].page_index = -1;
 
     LOGFONTW lf; memset(&lf, 0, sizeof(lf));
@@ -161,6 +164,9 @@ SidebarState *sidebar_create(HWND parent, HFONT font) {
 
     sb->results = CreateWindowExW(0, L"NiroSidebarResults", L"", WS_CHILD | WS_VSCROLL, 0, 0, 10, 10, sb->host, NULL, GetModuleHandleW(NULL), NULL);
     SetWindowLongPtrW(sb->results, GWLP_USERDATA, (LONG_PTR)sb);
+
+    sb->notes_wnd = CreateWindowExW(0, L"NiroSidebarNotes", L"", WS_CHILD | WS_VSCROLL, 0, 0, 10, 10, sb->host, NULL, GetModuleHandleW(NULL), NULL);
+    SetWindowLongPtrW(sb->notes_wnd, GWLP_USERDATA, (LONG_PTR)sb);
 
     g_sb_host_ctx = NULL;
     sidebar_apply_theme(sb, THEME_LIGHT);
@@ -188,9 +194,11 @@ void sidebar_set_visible(SidebarState *sb, bool visible, PdfEngineState *eng, in
         sb_update_tab0_visibility(sb);
         ShowWindow(sb->thumbs, sb->active_tab == 1 ? SW_SHOW : SW_HIDE);
         ShowWindow(sb->results, sb->active_tab == 2 ? SW_SHOW : SW_HIDE);
+        ShowWindow(sb->notes_wnd, sb->active_tab == 3 ? SW_SHOW : SW_HIDE);
         if (sb->active_tab == 0) { sb_update_outline_scrollbar(sb); InvalidateRect(sb->tree, NULL, FALSE); }
         else if (sb->active_tab == 1) { sb_update_thumb_scrollbar(sb); InvalidateRect(sb->thumbs, NULL, FALSE); }
         else if (sb->active_tab == 2) { sb_update_results_scrollbar(sb); InvalidateRect(sb->results, NULL, FALSE); }
+        else if (sb->active_tab == 3) { sb_update_notes_scrollbar(sb); InvalidateRect(sb->notes_wnd, NULL, FALSE); }
     } else {
         sb_clear_thumb_cache(sb);
     }
@@ -218,9 +226,11 @@ void sidebar_layout(SidebarState *sb, int x, int y, int w, int h, double dpi_sca
     MoveWindow(sb->tree, 0, tab_h + filter_h, cw, ch > filter_h ? ch - filter_h : 1, TRUE);
     MoveWindow(sb->thumbs, 0, tab_h, cw, ch, TRUE);
     MoveWindow(sb->results, 0, tab_h, cw, ch, TRUE);
+    MoveWindow(sb->notes_wnd, 0, tab_h, cw, ch, TRUE);
     if (sb->active_tab == 0) sb_update_outline_scrollbar(sb);
     if (sb->active_tab == 1) sb_update_thumb_scrollbar(sb);
     if (sb->active_tab == 2) sb_update_results_scrollbar(sb);
+    if (sb->active_tab == 3) sb_update_notes_scrollbar(sb);
     InvalidateRect(sb->host, NULL, FALSE);
 }
 
@@ -233,12 +243,14 @@ void sidebar_apply_theme(SidebarState *sb, ReadingTheme theme) {
     ui_apply_dark_scrollbars(sb->tree, theme);
     ui_apply_dark_scrollbars(sb->thumbs, theme);
     ui_apply_dark_scrollbars(sb->results, theme);
+    ui_apply_dark_scrollbars(sb->notes_wnd, theme);
     sb_clear_thumb_cache(sb);
     InvalidateRect(sb->host, NULL, TRUE);
     InvalidateRect(sb->filter_edit, NULL, TRUE);
     InvalidateRect(sb->tree, NULL, FALSE);
     InvalidateRect(sb->thumbs, NULL, FALSE);
     InvalidateRect(sb->results, NULL, FALSE);
+    InvalidateRect(sb->notes_wnd, NULL, FALSE);
 }
 
 void sidebar_refresh_lang(SidebarState *sb) {
@@ -246,6 +258,7 @@ void sidebar_refresh_lang(SidebarState *sb) {
     SendMessageW(sb->filter_edit, EM_SETCUEBANNER, FALSE, (LPARAM)i18n_tr(STR_SB_FILTER_PLACEHOLDER));
     InvalidateRect(sb->host, NULL, FALSE);
     InvalidateRect(sb->results, NULL, FALSE);
+    InvalidateRect(sb->notes_wnd, NULL, FALSE);
 }
 
 void sidebar_set_document(SidebarState *sb, PdfEngineState *eng, int32_t page_count, int32_t current_page) {
@@ -337,6 +350,15 @@ void sidebar_open_results_tab(SidebarState *sb, PdfEngineState *eng, int32_t pag
     switch_sidebar_tab(sb, 2);
     sb_update_results_scrollbar(sb);
     InvalidateRect(sb->results, NULL, FALSE);
+}
+
+void sidebar_set_notes(SidebarState *sb, const StudyNote *notes, int32_t count) {
+    if (!sb) return;
+    sb->notes_ptr = (count > 0) ? notes : NULL;
+    sb->note_count = (count > 0 && notes) ? count : 0;
+    sb->hover_note = -1;
+    sb_update_notes_scrollbar(sb);
+    if (sb->notes_wnd) InvalidateRect(sb->notes_wnd, NULL, FALSE);
 }
 
 HWND sidebar_get_filter_edit(const SidebarState *sb) { return sb ? sb->filter_edit : NULL; }

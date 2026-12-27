@@ -3,7 +3,7 @@
 #include "i18n.h"
 #include <commctrl.h>
 
-#define SEARCH_OV_W 426
+#define SEARCH_OV_W 454
 #define SEARCH_OV_H  42
 
 struct SearchOverlay {
@@ -14,6 +14,7 @@ struct SearchOverlay {
     HWND btn_prev;
     HWND btn_next;
     HWND btn_case;
+    HWND btn_word;
     HWND btn_results;
     HWND btn_close;
     HWND tooltip;
@@ -21,6 +22,7 @@ struct SearchOverlay {
     ReadingTheme theme;
     double dpi_scale;
     bool match_case;
+    bool whole_word;
     HBRUSH edit_bg;
     HBRUSH card_bg;
 };
@@ -37,6 +39,7 @@ static void so_rebuild_tooltips(SearchOverlay *ov) {
     ui_add_tooltip(ov->tooltip, ov->btn_prev,    i18n_tr(STR_TIP_PREV_MATCH));
     ui_add_tooltip(ov->tooltip, ov->btn_next,    i18n_tr(STR_TIP_NEXT_MATCH));
     ui_add_tooltip(ov->tooltip, ov->btn_case,    i18n_tr(STR_TIP_MATCH_CASE));
+    ui_add_tooltip(ov->tooltip, ov->btn_word,    i18n_tr(STR_TIP_WHOLE_WORD));
     ui_add_tooltip(ov->tooltip, ov->btn_results, i18n_tr(STR_TIP_SEARCH_RESULTS));
     ui_add_tooltip(ov->tooltip, ov->btn_close,   i18n_tr(STR_TIP_CLOSE_SEARCH));
 }
@@ -101,7 +104,8 @@ static LRESULT CALLBACK SearchOverlayWndProc(HWND hwnd, UINT msg, WPARAM wParam,
             bool disabled = (dis->itemState & ODS_DISABLED) != 0;
             bool pressed  = (dis->itemState & ODS_SELECTED) != 0;
             bool hovered  = ui_is_button_hovered(dis->hwndItem);
-            bool active   = (id == IDC_SO_MATCH_CASE && ov->match_case);
+            bool active   = (id == IDC_SO_MATCH_CASE && ov->match_case) ||
+                              (id == IDC_SO_WHOLE_WORD && ov->whole_word);
             wchar_t txt[16] = {0};
             GetWindowTextW(dis->hwndItem, txt, 16);
             ui_draw_styled_button(dis->hDC, dis->rcItem, txt, ov->font, pal, pal.card_bg,
@@ -185,6 +189,7 @@ SearchOverlay *search_overlay_create(HWND owner, HFONT font, ReadingTheme theme,
     ov->btn_prev    = make_so_btn(ov->hwnd, L"▲", IDC_SO_PREV);
     ov->btn_next    = make_so_btn(ov->hwnd, L"▼", IDC_SO_NEXT);
     ov->btn_case    = make_so_btn(ov->hwnd, L"Aa", IDC_SO_MATCH_CASE);
+    ov->btn_word    = make_so_btn(ov->hwnd, L"W",  IDC_SO_WHOLE_WORD);
     ov->btn_results = make_so_btn(ov->hwnd, L"≡", IDC_SO_RESULTS);
     ov->btn_close   = make_so_btn(ov->hwnd, L"✕", IDC_SO_CLOSE);
 
@@ -229,6 +234,7 @@ void search_overlay_layout(SearchOverlay *ov, RECT vr, bool visible) {
     int rx = ow - so_spx(ov, 8);
     rx -= so_spx(ov, 24); MoveWindow(ov->btn_close,   rx, oby, so_spx(ov, 24), obh, TRUE); rx -= so_spx(ov, 3);
     rx -= so_spx(ov, 26); MoveWindow(ov->btn_results, rx, oby, so_spx(ov, 26), obh, TRUE); rx -= so_spx(ov, 3);
+    rx -= so_spx(ov, 24); MoveWindow(ov->btn_word,    rx, oby, so_spx(ov, 24), obh, TRUE); rx -= so_spx(ov, 3);
     rx -= so_spx(ov, 28); MoveWindow(ov->btn_case,    rx, oby, so_spx(ov, 28), obh, TRUE); rx -= so_spx(ov, 3);
     rx -= so_spx(ov, 24); MoveWindow(ov->btn_next,    rx, oby, so_spx(ov, 24), obh, TRUE); rx -= so_spx(ov, 2);
     rx -= so_spx(ov, 24); MoveWindow(ov->btn_prev,    rx, oby, so_spx(ov, 24), obh, TRUE); rx -= so_spx(ov, 6);
@@ -256,6 +262,7 @@ void search_overlay_apply_theme(SearchOverlay *ov, ReadingTheme theme) {
         InvalidateRect(ov->btn_prev, NULL, FALSE);
         InvalidateRect(ov->btn_next, NULL, FALSE);
         InvalidateRect(ov->btn_case, NULL, FALSE);
+        InvalidateRect(ov->btn_word, NULL, FALSE);
         InvalidateRect(ov->btn_results, NULL, FALSE);
         InvalidateRect(ov->btn_close, NULL, FALSE);
     }
@@ -271,6 +278,12 @@ void search_overlay_set_match_case(SearchOverlay *ov, bool match_case) {
     if (!ov) return;
     ov->match_case = match_case;
     InvalidateRect(ov->btn_case, NULL, FALSE);
+}
+
+void search_overlay_set_whole_word(SearchOverlay *ov, bool whole_word) {
+    if (!ov) return;
+    ov->whole_word = whole_word;
+    InvalidateRect(ov->btn_word, NULL, FALSE);
 }
 
 void search_overlay_set_status(SearchOverlay *ov, const wchar_t *text) {

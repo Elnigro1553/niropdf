@@ -56,6 +56,7 @@
 #define IDM_NOTE_ADD        2013
 #define IDM_NOTE_CLEAR_PAGE 2014
 #define IDM_REVEAL_FILE     2015
+#define IDM_SNAPSHOT        2016
 #define IDM_AP_OPEN_BASE    2100
 #define IDM_AP_DEL_BASE     2200
 #define IDM_SESS_START_BASE 2300
@@ -131,10 +132,18 @@ typedef struct AppState {
     bool is_thumb_tracking;
     bool search_bar_visible;
     bool search_match_case;
+    bool search_whole_word;
     int32_t active_match;
     bool jumped_to_first_match;
     int32_t last_displayed_page;
     wchar_t status_override[256];
+    bool hover_note_active;
+
+    /* Region snapshot (Ctrl+Shift+S) */
+    bool snapshot_mode;
+    bool is_dragging_snapshot;
+    POINT snap_start;
+    POINT snap_cur;
 
     /* Text selection & links */
     PdfTextSelection sel;
@@ -251,7 +260,13 @@ bool app_hit_test_tabbar(AppState *app, int mx, int my, bool middle_click);
 void app_sync_notes_to_engine(AppState *app);
 void app_load_notes_for_active_doc(AppState *app, const wchar_t *file_path);
 void app_add_note_from_selection(AppState *app);
+void app_edit_note_index(AppState *app, int32_t idx);
+void app_set_note_color_index(AppState *app, int32_t idx, uint8_t color_id);
+void app_delete_note_index(AppState *app, int32_t idx);
+void app_export_notes_markdown(AppState *app);
 void app_clear_notes_on_current_page(AppState *app);
+void app_toggle_snapshot_mode(AppState *app);
+void app_copy_snapshot_rect(AppState *app, RECT vr_rel);
 void app_reveal_active_file_in_explorer(AppState *app);
 void app_mark_current_page_as_appendix(AppState *app);
 void app_open_appendix_index(AppState *app, int32_t idx);

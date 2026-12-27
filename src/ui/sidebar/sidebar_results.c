@@ -75,19 +75,38 @@ LRESULT CALLBACK sb_ResultsWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lP
                 return 0;
             }
 
+            int hdr_h = sb_spx(sb, RESULT_HDR_H_LOGICAL);
             int item_h = sb_spx(sb, RESULT_ITEM_H_LOGICAL);
+            /* Count distinct matching pages in O(N) scan (zero extra heap!) */
+            int32_t distinct_pages = 0, last_p = -1;
+            for (int32_t k = 0; k < m_count; k++) {
+                if (matches[k].page_index != last_p) { distinct_pages++; last_p = matches[k].page_index; }
+            }
+            RECT hdr_rc = { 0, 0, vw, hdr_h };
+            HBRUSH hbr = CreateSolidBrush(pal.surface_bg); FillRect(hdc, &hdr_rc, hbr); DeleteObject(hbr);
+            HFONT oldf = (HFONT)SelectObject(hdc, sb->font_bold);
+            SetTextColor(hdc, pal.text_secondary);
+            wchar_t sum_buf[64];
+            swprintf_s(sum_buf, 64, i18n_tr(STR_SB_RESULTS_SUMMARY_FMT), m_count, distinct_pages);
+            RECT htx = { sb_spx(sb, 10), 0, vw - sb_spx(sb, 10), hdr_h };
+            DrawTextW(hdc, sum_buf, -1, &htx, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+            HPEN sep_pen = CreatePen(PS_SOLID, 1, pal.border_line);
+            HPEN oldp = (HPEN)SelectObject(hdc, sep_pen);
+            MoveToEx(hdc, 0, hdr_h - 1, NULL); LineTo(hdc, vw, hdr_h - 1);
+
+            int list_h = vh > hdr_h ? vh - hdr_h : 1;
             int first = sb->results_scroll_y / item_h;
-            int last = (sb->results_scroll_y + vh) / item_h;
+            int last = (sb->results_scroll_y + list_h) / item_h;
             if (first < 0) first = 0;
             if (last >= m_count) last = m_count - 1;
 
-            HFONT oldf = (HFONT)SelectObject(hdc, sb->font);
-            HPEN sep_pen = CreatePen(PS_SOLID, 1, pal.border_line);
-            HPEN oldp = (HPEN)SelectObject(hdc, sep_pen);
+            int saved = SaveDC(hdc);
+            IntersectClipRect(hdc, 0, hdr_h, vw, vh);
+            SelectObject(hdc, sb->font);
             int pad_x = sb_spx(sb, 10);
 
             for (int32_t i = first; i <= last; i++) {
-                int iy = i * item_h - sb->results_scroll_y;
+                int iy = hdr_h + i * item_h - sb->results_scroll_y;
                 bool active = (i == sb->active_match);
                 RECT row = { 0, iy, vw, iy + item_h };
                 if (active) {
@@ -113,6 +132,7 @@ LRESULT CALLBACK sb_ResultsWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lP
                 }
                 MoveToEx(hdc, 0, iy + item_h - 1, NULL); LineTo(hdc, vw, iy + item_h - 1);
             }
+            RestoreDC(hdc, saved);
             SelectObject(hdc, oldp); DeleteObject(sep_pen);
             SelectObject(hdc, oldf);
             search_client_unlock_matches(sb->search);
@@ -154,9 +174,11 @@ LRESULT CALLBACK sb_ResultsWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lP
 
         case WM_LBUTTONDOWN: {
             int my = (short)HIWORD(lParam);
+            int hdr_h = sb_spx(sb, RESULT_HDR_H_LOGICAL);
+            if (my < hdr_h) return 0;
             int32_t m_count = sb->search ? search_client_match_count(sb->search) : 0;
             int item_h = sb_spx(sb, RESULT_ITEM_H_LOGICAL);
-            int32_t clicked = (sb->results_scroll_y + my) / item_h;
+            int32_t clicked = (sb->results_scroll_y + (my - hdr_h)) / item_h;
             if (clicked >= 0 && clicked < m_count)
                 PostMessageW(sb->parent, WM_APP_SIDEBAR_MATCH, (WPARAM)clicked, 0);
             return 0;

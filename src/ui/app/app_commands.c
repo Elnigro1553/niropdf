@@ -222,6 +222,17 @@ void app_sync_page_box_and_title(AppState *app) {
         wchar_t buf[32];
         swprintf(buf, 32, L"%d", app->current_page + 1);
         SetWindowTextW(app->edit_page, buf);
+        wchar_t plbl[64] = {0};
+        DocumentTab *tab = tabs_active(&app->tabs);
+        if (pdf_engine_format_page_label(app->engine, app->current_page, plbl, 64)) {
+            wchar_t title[320];
+            swprintf_s(title, 320, L"%s [%s] — %s", tab ? tab->file_name : L"", plbl, NIRO_APP_NAME);
+            SetWindowTextW(app->hwnd, title);
+        } else if (tab) {
+            wchar_t title[320];
+            swprintf_s(title, 320, L"%s — %s", tab->file_name, NIRO_APP_NAME);
+            SetWindowTextW(app->hwnd, title);
+        }
         sidebar_sync_page(app->sidebar, app->current_page);
     }
     wchar_t zbuf[24];
@@ -559,7 +570,7 @@ void app_execute_search(AppState *app) {
     }
     app->active_match = 0;
     app->jumped_to_first_match = false;
-    search_client_start(app->search, app->engine, q, app->current_page, app->search_match_case);
+    search_client_start_ex(app->search, app->engine, q, app->current_page, app->search_match_case, app->search_whole_word);
     app_update_search_label(app);
     sidebar_refresh_results(app->sidebar, 0);
 }
