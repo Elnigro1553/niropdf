@@ -202,6 +202,12 @@ int bt_run_fuzz_corpus(HANDLE h_out, const wchar_t *test_dir) {
         DeleteFileW(f_fb); DeleteFileW(f_sig); RemoveDirectoryW(rdir);
         if (rec_ok) bt_log(h_out, "[PASS] updater crash recovery restores .bak & cleans stale .new/.bak\n");
         else { bt_log(h_out, "[FAIL] updater crash recovery\n"); fails++; }
+
+        bool ver_ok = updater_is_install_complete_in_dir(NULL, NIRO_VER_MAJOR, NIRO_VER_MINOR, NIRO_VER_PATCH) &&
+                      !updater_is_install_complete_in_dir(NULL, NIRO_VER_MAJOR + 1, 0, 0) &&
+                      !updater_is_install_complete_in_dir(rdir, NIRO_VER_MAJOR, NIRO_VER_MINOR, NIRO_VER_PATCH);
+        if (ver_ok) bt_log(h_out, "[PASS] updater detects companion binary version match & mismatch via version.dll\n");
+        else { bt_log(h_out, "[FAIL] updater companion binary version check\n"); fails++; }
     }
 
     /* 3. /XFA detection check (exact computed xref offsets) */

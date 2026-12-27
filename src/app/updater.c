@@ -437,7 +437,9 @@ static DWORD WINAPI updater_thread_proc(LPVOID param) {
         res->is_installer_asset = (_strnicmp(aname, "NiroPdf-Native-Setup-", 21) == 0);
     }
     res->ok = true;
-    res->has_update = (compare_semver(tag_u8, NIRO_VERSION_STR_A) > 0);
+    int cmp = compare_semver(tag_u8, NIRO_VERSION_STR_A);
+    bool install_ok = updater_is_install_complete_in_dir(NULL, NIRO_VER_MAJOR, NIRO_VER_MINOR, NIRO_VER_PATCH);
+    res->has_update = (cmp > 0) || (!install_ok && cmp >= 0);
 
 done:
     free(body);
@@ -542,7 +544,7 @@ static DWORD WINAPI updater_apply_proc(LPVOID param) {
             "if !TRIES! GTR 30 goto :relaunch\r\n"
             "tasklist /NH /FO CSV /FI \"PID eq !PID!\" 2>NUL | findstr /C:\"\\\"!PID!\\\"\" >NUL\r\n"
             "if not errorlevel 1 (timeout /t 1 /nobreak >NUL & goto :wait)\r\n"
-            "for %%%%F in (niropdf.exe niro_fallback.exe niro_sig.dll) do (\r\n"
+            "for %%%%F in (niro_sig.dll niro_fallback.exe niropdf.exe) do (\r\n"
             "  if exist \"!SRC!\\%%%%F\" (\r\n"
             "    copy /Y \"!SRC!\\%%%%F\" \"!DST!\\%%%%F.new\" >NUL\r\n"
             "    if errorlevel 1 goto :fail_stage\r\n"
@@ -552,7 +554,7 @@ static DWORD WINAPI updater_apply_proc(LPVOID param) {
             "    if not \"!S1!\"==\"!S2!\" goto :fail_stage\r\n"
             "  )\r\n"
             ")\r\n"
-            "for %%%%F in (niropdf.exe niro_fallback.exe niro_sig.dll) do (\r\n"
+            "for %%%%F in (niro_sig.dll niro_fallback.exe niropdf.exe) do (\r\n"
             "  if exist \"!DST!\\%%%%F.new\" (\r\n"
             "    if exist \"!DST!\\%%%%F\" (\r\n"
             "      move /Y \"!DST!\\%%%%F\" \"!DST!\\%%%%F.bak\" >NUL\r\n"
@@ -562,7 +564,7 @@ static DWORD WINAPI updater_apply_proc(LPVOID param) {
             "    if errorlevel 1 goto :rollback\r\n"
             "  )\r\n"
             ")\r\n"
-            "for %%%%F in (niropdf.exe niro_fallback.exe niro_sig.dll) do (\r\n"
+            "for %%%%F in (niro_sig.dll niro_fallback.exe niropdf.exe) do (\r\n"
             "  if exist \"!DST!\\%%%%F.bak\" del /F /Q \"!DST!\\%%%%F.bak\" >NUL\r\n"
             ")\r\n"
             "goto :relaunch\r\n"
@@ -571,7 +573,7 @@ static DWORD WINAPI updater_apply_proc(LPVOID param) {
             "  if exist \"!DST!\\%%%%F.bak\" move /Y \"!DST!\\%%%%F.bak\" \"!DST!\\%%%%F\" >NUL\r\n"
             ")\r\n"
             ":fail_stage\r\n"
-            "for %%%%F in (niropdf.exe niro_fallback.exe niro_sig.dll) do (\r\n"
+            "for %%%%F in (niro_sig.dll niro_fallback.exe niropdf.exe) do (\r\n"
             "  if exist \"!DST!\\%%%%F.new\" del /F /Q \"!DST!\\%%%%F.new\" >NUL\r\n"
             ")\r\n"
             ":relaunch\r\n"
@@ -630,6 +632,57 @@ void updater_recover_leftovers_in_dir(const wchar_t *app_dir_or_null) {
             }
         }
     }
+}
+
+bool updater_is_install_complete_in_dir(const wchar_t *app_dir_or_null, int exp_maj, int exp_min, int exp_pat) {
+    wchar_t dir[MAX_PATH * 2] = {0};
+    if (app_dir_or_null && app_dir_or_null[0]) {
+        wcsncpy_s(dir, MAX_PATH * 2, app_dir_or_null, _TRUNCATE);
+    } else {
+        DWORD n = GetModuleFileNameW(NULL, dir, MAX_PATH * 2);
+        if (n == 0 || n >= MAX_PATH * 2) return false;
+        wchar_t *sl = wcsrchr(dir, L'\\');
+        if (!sl) return false;
+        *sl = L'\0';
+    }
+    typedef DWORD(WINAPI *GetVerSizeFn)(LPCWSTR, LPDWORD);
+    typedef BOOL(WINAPI *GetVerInfoFn)(LPCWSTR, DWORD, DWORD, LPVOID);
+    typedef BOOL(WINAPI *VerQueryFn)(LPCVOID, LPCWSTR, LPVOID *, PUINT);
+    typedef struct { DWORD dwSignature, dwStrucVersion, dwFileVersionMS, dwFileVersionLS; } NiroFixedVer;
+
+    HMODULE vd = LoadLibraryW(L"version.dll");
+    if (!vd) return true; /* If system DLL missing, avoid nagging with false updates */
+    GetVerSizeFn pSize  = (GetVerSizeFn)GetProcAddress(vd, "GetFileVersionInfoSizeW");
+    GetVerInfoFn pInfo  = (GetVerInfoFn)GetProcAddress(vd, "GetFileVersionInfoW");
+    VerQueryFn   pQuery = (VerQueryFn)GetProcAddress(vd, "VerQueryValueW");
+    bool ok = true;
+    static const wchar_t *const comps[2] = { L"niro_fallback.exe", L"niro_sig.dll" };
+    for (int i = 0; i < 2; i++) {
+        wchar_t path[MAX_PATH * 2];
+        swprintf_s(path, MAX_PATH * 2, L"%s\\%s", dir, comps[i]);
+        if (GetFileAttributesW(path) == INVALID_FILE_ATTRIBUTES) { ok = false; break; }
+        if (!pSize || !pInfo || !pQuery) continue;
+        DWORD dummy = 0, sz = pSize(path, &dummy);
+        if (sz == 0 || sz > 262144) { ok = false; break; }
+        void *buf = malloc(sz);
+        if (!buf) { ok = false; break; }
+        bool match = false;
+        if (pInfo(path, 0, sz, buf)) {
+            NiroFixedVer *fv = NULL;
+            UINT fv_len = 0;
+            if (pQuery(buf, L"\\", (LPVOID *)&fv, &fv_len) && fv && fv_len >= sizeof(NiroFixedVer) &&
+                fv->dwSignature == 0xFEEF04BDu) {
+                int mj = (int)HIWORD(fv->dwFileVersionMS);
+                int mn = (int)LOWORD(fv->dwFileVersionMS);
+                int pt = (int)HIWORD(fv->dwFileVersionLS);
+                match = (mj == exp_maj && mn == exp_min && pt == exp_pat);
+            }
+        }
+        free(buf);
+        if (!match) { ok = false; break; }
+    }
+    FreeLibrary(vd);
+    return ok;
 }
 
 void updater_check_async(HWND notify_hwnd) {
