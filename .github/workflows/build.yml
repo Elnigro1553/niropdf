@@ -4,7 +4,6 @@ on:
   push:
     branches:
       - main
-      - native-c-level4
     tags:
       - "v*"
   pull_request:
@@ -24,21 +23,23 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Cache MuPDF 1.28.7 stripped libraries
+      - name: Cache MuPDF 1.28.7 & NiroCore slim libraries
         id: mupdf-cache
         uses: actions/cache@v4
         with:
           path: |
             thirdparty/mupdf-1.28.7-source
+            build/libnirocore_deps.lib
             build/libmupdf_stripped.lib
             build/libthirdparty_stripped.lib
             build/libresources_base14.lib
-          key: mupdf-1.28.7-win-x64-${{ hashFiles('scripts/fetch_mupdf.ps1', 'scripts/build_mupdf.ps1') }}
+          key: mupdf-1.28.7-nirocore-win-x64-${{ hashFiles('scripts/fetch_mupdf.ps1', 'scripts/build_mupdf.ps1', 'scripts/build_core_deps.ps1') }}
 
-      - name: Fetch and build MuPDF stripped libraries
+      - name: Fetch and build MuPDF + NiroCore slim libraries
         if: steps.mupdf-cache.outputs.cache-hit != 'true'
         run: |
           powershell -ExecutionPolicy Bypass -File scripts/fetch_mupdf.ps1
+          powershell -ExecutionPolicy Bypass -File scripts/build_core_deps.ps1
           powershell -ExecutionPolicy Bypass -File scripts/build_mupdf.ps1
 
       - name: Build NiroPDF Native C (x64)
@@ -53,8 +54,10 @@ jobs:
       - name: Run smoke benchmark (4,096-page synthetic PDF)
         run: |
           powershell -ExecutionPolicy Bypass -File scripts/gen_bench_pdf.ps1
-          .\build\niropdf.exe --bench bench\biblia_4096.pdf jesus bench\ci_smoke.txt
+          $p = Start-Process -FilePath ".\build\niropdf.exe" -ArgumentList @("--bench", "bench\biblia_4096.pdf", "jesus", "bench\ci_smoke.txt") -Wait -PassThru
+          if ($p.ExitCode -ne 0) { throw "Smoke benchmark failed (exit $($p.ExitCode))" }
           Get-Content bench\ci_smoke.txt
+          powershell -ExecutionPolicy Bypass -File scripts/check_gates.ps1 -BinDir build -BenchLog bench\ci_smoke.txt
 
       - name: Build Inno Setup installer
         run: |
@@ -68,11 +71,15 @@ jobs:
             $iscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
           }
           & $iscc installer\NiroPdfNative.iss
+          $setup = Get-ChildItem build\installer\NiroPdf-Native-Setup-*.exe | Select-Object -First 1
+          $setupZip = Join-Path $setup.DirectoryName "$($setup.BaseName).zip"
+          if (Test-Path $setupZip) { Remove-Item $setupZip -Force }
+          Compress-Archive -Path $setup.FullName -DestinationPath $setupZip -CompressionLevel Optimal
 
       - name: Generate SHA256SUMS.txt
         run: |
-          $setup = Get-ChildItem build\installer\NiroPdf-Native-Setup-*.exe | Select-Object -First 1
-          $files = @("build\niropdf.exe", "build\NiroPdf-Native-win-x64.zip", $setup.FullName)
+          $setupZip = Get-ChildItem build\installer\NiroPdf-Native-Setup-*.zip | Select-Object -First 1
+          $files = @("build\NiroPdf-Native-win-x64.zip", $setupZip.FullName)
           $lines = foreach ($f in $files) {
             $h = (Get-FileHash $f -Algorithm SHA256).Hash.ToLower()
             $name = Split-Path -Leaf $f
@@ -86,10 +93,8 @@ jobs:
         with:
           name: niropdf-native-win-x64
           path: |
-            build/niropdf.exe
             build/NiroPdf-Native-win-x64.zip
-            build/installer/NiroPdf-Native-Setup-*.exe
-            build/SHA256SUMS.txt
+            build/installer/NiroPdf-Native-Setup-*.zip
 
       - name: Publish GitHub Release on version tag
         if: startsWith(github.ref, 'refs/tags/v')
@@ -97,10 +102,10 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           $tag = "${{ github.ref_name }}"
-          $setup = Get-ChildItem build\installer\NiroPdf-Native-Setup-*.exe | Select-Object -First 1
+          $setupZip = Get-ChildItem build\installer\NiroPdf-Native-Setup-*.zip | Select-Object -First 1
           $exists = gh release view $tag --repo $env:GITHUB_REPOSITORY 2>$null
           if ($LASTEXITCODE -eq 0) {
-            gh release upload $tag build\NiroPdf-Native-win-x64.zip build\niropdf.exe $setup.FullName build\SHA256SUMS.txt --repo $env:GITHUB_REPOSITORY --clobber
+            gh release upload $tag build\NiroPdf-Native-win-x64.zip $setupZip.FullName build\SHA256SUMS.txt --repo $env:GITHUB_REPOSITORY --clobber
           } else {
-            gh release create $tag build\NiroPdf-Native-win-x64.zip build\niropdf.exe $setup.FullName build\SHA256SUMS.txt --repo $env:GITHUB_REPOSITORY --title "NiroPDF $tag Native C (x64)" --generate-notes
+            gh release create $tag build\NiroPdf-Native-win-x64.zip $setupZip.FullName build\SHA256SUMS.txt --repo $env:GITHUB_REPOSITORY --title "NiroPDF $tag Native C (x64)" --generate-notes
           }

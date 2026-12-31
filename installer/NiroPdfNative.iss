@@ -1,13 +1,16 @@
 ; Instalador oficial de NiroPDF para Windows (x64)
-; Sin requisito de .NET ni VC++ Redistributable — 1 solo ejecutable portable (~4.7 MB)
+; Sin requisito de .NET ni VC++ Redistributable — Arquitectura híbrida portable (niropdf.exe ~1.58 MB + niro_fallback.exe ~4.23 MB + niro_sig.dll ~104 KB)
 ; Reemplaza limpiamente la versión anterior de NiroPDF (C# / .NET)
 #define MyAppName "NiroPDF"
-#define MyAppVersion "2.1.0"
+#define MyAppVersion "4.1.8"
 #define MyAppPublisher "Elnigro1553"
 #define MyAppURL "https://github.com/Elnigro1553/niropdf"
 #define MyAppExeName "niropdf.exe"
 #ifndef MyExePath
   #define MyExePath "..\build\niropdf.exe"
+#endif
+#ifndef MyFallbackExePath
+  #define MyFallbackExePath "..\build\niro_fallback.exe"
 #endif
 
 [Setup]
@@ -28,13 +31,15 @@ PrivilegesRequiredOverridesAllowed=dialog
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 ChangesAssociations=yes
+CloseApplications=yes
+RestartApplications=yes
 SetupIconFile=..\assets\perrito.ico
 UninstallDisplayIcon={app}\{#MyAppExeName}
 UninstallDisplayName={#MyAppName}
 OutputDir=..\build\installer
 OutputBaseFilename=NiroPdf-Native-Setup-{#MyAppVersion}
-Compression=lzma2/ultra64
-SolidCompression=yes
+Compression=zip
+SolidCompression=no
 WizardStyle=modern
 
 [Languages]
@@ -59,8 +64,12 @@ Type: files; Name: "{app}\LectorPdf.runtimeconfig.json"
 Type: files; Name: "{app}\LectorPdf.pdb"
 
 [Files]
+Source: "..\build\niro_sig.dll"; DestDir: "{app}"; DestName: "niro_sig.dll"; Flags: ignoreversion skipifsourcedoesntexist
+Source: "{#MyFallbackExePath}"; DestDir: "{app}"; DestName: "niro_fallback.exe"; Flags: ignoreversion
 Source: "{#MyExePath}"; DestDir: "{app}"; DestName: "{#MyAppExeName}"; Flags: ignoreversion
 Source: "..\assets\perrolibro.ico"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\LICENSE"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\THIRD_PARTY_NOTICES.md"; DestDir: "{app}"; Flags: ignoreversion
 
 [Icons]
 Name: "{autoprograms}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"
